@@ -91,7 +91,7 @@
   <p class="tagline">Ask questions over your own documents. No API key, no internet, no dependencies.</p>
   <div class="badges">
     <span class="badge">Python <b>3.10+</b></span>
-    <span class="badge"><b>147</b> tests passing</span>
+    <span class="badge"><b>157</b> tests passing</span>
     <span class="badge"><b>zero</b> dependencies</span>
     <span class="badge">License <b>MIT</b></span>
   </div>
@@ -230,7 +230,7 @@ Most common terms (by chunks they appear in):
     <div class="card"><h3><code>compare</code></h3><p>Answer the same question set on an old index and a new one and report what changed: same, changed, moved, newly answered, lost, or still unanswered.</p></div>
     <div class="card"><h3><code>merge</code></h3><p>Combine two indexes into one searchable index with IDF rebuilt over the merged corpus; exact duplicates kept once, conflicts keep the first index&rsquo;s version.</p></div>
     <div class="card"><h3><code>diff</code></h3><p>Show what content changed between two index files, doc by doc — run it before a merge, since a changed doc is exactly the doc merge resolves first-wins.</p></div>
-    <div class="card"><h3><code>serve</code></h3><p>Ask in the browser — a tiny local web UI on localhost with the same quoted answers, plus JSON endpoints for scripts; <code>--index-dir</code> serves every index with a picker.</p></div>
+    <div class="card"><h3><code>serve</code></h3><p>Ask in the browser — a tiny local web UI on localhost with the same quoted answers, plus JSON endpoints for scripts; <code>--index-dir</code> serves every index with a picker, and <code>--max-context N</code> caps the context each browser answer is drawn from, showing what was kept, trimmed, and dropped.</p></div>
   </div>
 </section>
 
