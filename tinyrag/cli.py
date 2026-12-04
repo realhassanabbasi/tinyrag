@@ -210,7 +210,11 @@ def cmd_search(query: str, index_path: str = DEFAULT_INDEX, k: int = 5,
 
 
 def cmd_serve(index_path: str | None = None, index_dir: str | None = None,
-              port: int = DEFAULT_PORT, k: int = 3) -> None:
+              port: int = DEFAULT_PORT, k: int = 3,
+              max_context: int | None = None) -> None:
+    if max_context is not None and max_context < 1:
+        print("max-context must be at least 1")
+        sys.exit(1)
     if index_path is not None and index_dir is not None:
         print("serve takes one index source — pick --index or "
               "--index-dir, not both")
@@ -221,13 +225,13 @@ def cmd_serve(index_path: str | None = None, index_dir: str | None = None,
                   "`tinyrag index <folder> --out "
                   f"{index_dir}/<name>.json` first")
             return
-        serve(None, index_dir, port, k)
+        serve(None, index_dir, port, k, max_context)
         return
     path = index_path or DEFAULT_INDEX
     if not os.path.exists(path):
         print("no index found — run `tinyrag index <folder>` first")
         return
-    serve(path, None, port, k)
+    serve(path, None, port, k, max_context)
 
 
 def cmd_ask(question: str, index_path: str = DEFAULT_INDEX, k: int = 3,
@@ -393,6 +397,10 @@ def main(argv: list[str] | None = None) -> None:
                     help="port to listen on (default 8000, localhost only)")
     pc.add_argument("-k", type=int, default=3,
                     help="chunks to consider per question")
+    pc.add_argument("--max-context", type=int, default=None,
+                    help="cap the context each answer is drawn from to N "
+                    "characters — same budget as ask --max-context; "
+                    "the page shows what was kept, trimmed, and dropped")
 
     pc = sub.add_parser("check", help="re-answer a saved question set, "
                         "flag answers that moved")
@@ -431,7 +439,8 @@ def main(argv: list[str] | None = None) -> None:
         cmd_merge(args.index_a, args.index_b, args.o, args.json,
                   args.force)
     elif args.cmd == "serve":
-        cmd_serve(args.index, args.index_dir, args.port, args.k)
+        cmd_serve(args.index, args.index_dir, args.port, args.k,
+                  args.max_context)
     elif args.cmd == "diff":
         cmd_diff(args.index_a, args.index_b, args.json)
 
