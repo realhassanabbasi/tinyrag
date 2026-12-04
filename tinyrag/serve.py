@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__
 from .answerer import answer
+from .context import context_payload, fit_context
 from .evidence import evidence_payload
 from .retriever import retrieve
 from .store import load_index
@@ -30,25 +31,46 @@ DEFAULT_PORT = 8000
 
 
 def ask_payload(index: dict, question: str, k: int = 3,
-                name: str | None = None) -> dict:
+                name: str | None = None,
+                max_context: int | None = None) -> dict:
     """The answer to one question, same shape as `ask --json`.
 
     Runs the exact CLI pipeline, so a browser answer and a terminal
     answer for the same question are always identical. `name` is the
     index the answer came from — included when the server knows it,
     so a multi-index answer is never ambiguous about its source.
+    With `max_context` the answer is drawn only from the fitted
+    context — the same budget `ask --max-context` applies — and the
+    payload carries the fit as `context`, exactly as `ask --json`
+    does. Without a budget `context` is None and the answer comes
+    from the full top-k chunks, as before.
     """
+    if max_context is not None and max_context < 1:
+        raise ValueError("max-context must be at least 1")
     q_terms = tokenize(question)
     q_vec = vectorize(q_terms, index["idf"])
     ranked = retrieve(q_vec, index["vectors"], k=k)
-    result = answer(set(q_terms), index["idf"], ranked, index["chunks"])
+    fit = None
+    if max_context is not None:
+        fit = fit_context(ranked, index["chunks"], max_context,
+                          set(q_terms), index["idf"])
+        fitted_chunks = [e["chunk"] for e in fit["entries"]]
+        fitted_ranked = [(i, e["score"])
+                         for i, e in enumerate(fit["entries"])]
+        result = answer(set(q_terms), index["idf"], fitted_ranked,
+                        fitted_chunks)
+        sources = evidence_payload(fitted_ranked, fitted_chunks, n=k)
+    else:
+        result = answer(set(q_terms), index["idf"], ranked, index["chunks"])
+        sources = evidence_payload(ranked, index["chunks"], n=k)
     payload = {
         "question": question,
         "answer": result["text"],
         "doc": result["doc"],
         "chunk_id": result["chunk_id"],
         "confidence": result["confidence"],
-        "sources": evidence_payload(ranked, index["chunks"], n=k),
+        "sources": sources,
+        "context": context_payload(fit) if fit is not None else None,
     }
     if name is not None:
         payload["index"] = name
@@ -134,6 +156,7 @@ def render_page(docs: int, chunks: int,
   #answer .text {{ font-size: 18px; line-height: 1.5; color: #fff; }}
   #answer .cite {{ margin-top: 12px; color: #9ca3af; font-size: 14px; }}
   #answer .cite b {{ color: #2dd4bf; font-weight: 600; }}
+  #answer .context {{ margin-top: 8px; color: #6b7280; font-size: 13px; }}
   #answer.miss .text {{ color: #9ca3af; }}
   #evidence {{ margin-top: 16px; border-top: 1px solid #374151;
               padding-top: 12px; }}
@@ -208,6 +231,12 @@ form.addEventListener("submit", async (e) => {{
   }} else {{
     box.className = "show miss";
   }}
+  if (data.context) {{
+    const c = data.context;
+    html += '<p class="context">Context: ' + c.chars_in + " / "
+      + c.budget + " chars (" + c.kept + " kept, " + c.trimmed
+      + " trimmed, " + c.dropped + " dropped)</p>";
+  }}
   box.innerHTML = html;
 }});
 </script>
@@ -216,7 +245,8 @@ form.addEventListener("submit", async (e) => {{
 """
 
 
-def make_handler(indexes: dict | dict[str, dict], k: int = 3):
+def make_handler(indexes: dict | dict[str, dict], k: int = 3,
+                 max_context: int | None = None):
     """A request handler bound to one or more loaded indexes.
 
     A single index dict is accepted for the old call shape and served
@@ -225,8 +255,12 @@ def make_handler(indexes: dict | dict[str, dict], k: int = 3):
     POST /ask takes an optional "index" name — required when there
     is more than one, so a question can never silently land on the
     wrong documents. Anything else is a 404 — no file is ever read
-    from disk for a request.
+    from disk for a request. With `max_context` every answer is
+    drawn only from the fitted context, and /health reports the
+    budget so a script can see it.
     """
+    if max_context is not None and max_context < 1:
+        raise ValueError("max-context must be at least 1")
     if "chunks" in indexes:  # a single loaded index, not a name → index map
         indexes = {"index": indexes}
     names = sorted(indexes)
@@ -270,6 +304,7 @@ def make_handler(indexes: dict | dict[str, dict], k: int = 3):
                          "chunks": stats[n][1]}
                         for n in names
                     ],
+                    "max_context": max_context,
                     "version": __version__,
                 })
             else:
@@ -305,22 +340,27 @@ def make_handler(indexes: dict | dict[str, dict], k: int = 3):
                     status=400)
                 return
             self._send_json(ask_payload(indexes[name], question, k=k,
-                                        name=name))
+                                        name=name,
+                                        max_context=max_context))
 
     return Handler
 
 
 def make_server(indexes: dict | dict[str, dict], port: int = 0,
-                k: int = 3) -> ThreadingHTTPServer:
+                k: int = 3,
+                max_context: int | None = None) -> ThreadingHTTPServer:
     """A server bound to localhost only. Port 0 picks a free port."""
     return ThreadingHTTPServer(
-        ("127.0.0.1", port), make_handler(indexes, k))
+        ("127.0.0.1", port), make_handler(indexes, k, max_context))
 
 
 def serve(index_path: str | None = None, index_dir: str | None = None,
-          port: int = DEFAULT_PORT, k: int = 3) -> None:
+          port: int = DEFAULT_PORT, k: int = 3,
+          max_context: int | None = None) -> None:
     """Load the index once (or every index in a folder), then serve the
     UI until Ctrl+C."""
+    if max_context is not None and max_context < 1:
+        raise ValueError("max-context must be at least 1")
     if index_dir is not None:
         indexes, skipped = load_indexes(index_dir)
         if not indexes:
@@ -328,19 +368,25 @@ def serve(index_path: str | None = None, index_dir: str | None = None,
                   "`tinyrag index <folder> --out "
                   f"{index_dir}/<name>.json` first")
             return
-        server = make_server(indexes, port, k)
+        server = make_server(indexes, port, k, max_context)
         host, bound_port = server.server_address
         names = sorted(indexes)
         print(f"serving {len(names)} indexes ({', '.join(names)}) at "
-              f"http://{host}:{bound_port} — Ctrl+C to stop", flush=True)
+              f"http://{host}:{bound_port}"
+              + (f" — context budget {max_context} chars"
+                 if max_context is not None else "")
+              + " — Ctrl+C to stop", flush=True)
         if skipped:
             print(f"skipped {len(skipped)} file(s) that are not indexes: "
                   f"{', '.join(skipped)}", flush=True)
     else:
         index = load_index(index_path)
-        server = make_server(index, port, k)
+        server = make_server(index, port, k, max_context)
         host, bound_port = server.server_address
-        print(f"serving your docs at http://{host}:{bound_port} — Ctrl+C to stop",
+        print(f"serving your docs at http://{host}:{bound_port}"
+              + (f" — context budget {max_context} chars"
+                 if max_context is not None else "")
+              + " — Ctrl+C to stop",
               flush=True)
     try:
         server.serve_forever()
