@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-147%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-157%20passing-brightgreen?style=flat-square)
 ![Deps](https://img.shields.io/badge/dependencies-zero-blue?style=flat-square)
 [![Live demo](https://img.shields.io/badge/demo-live%20showcase-0D9488?style=flat-square)](https://realhassanabbasi.github.io/tinyrag/)
 
@@ -18,7 +18,7 @@ TinyRAG is a minimal Retrieval-Augmented Generation pipeline built **from scratc
 - **Honest misses** — below-threshold queries get "I couldn't find anything" instead of a guess
 - **Persistent index** — build once, save to JSON, ask anytime without re-indexing
 - **Evidence view** — `ask --sources N` shows the ranked chunks behind an answer (doc, chunk, score, excerpt); `--json` prints the answer plus sources for scripts
-- **Context budget** — `ask --max-context N` caps the context the answer is drawn from to N characters: whole chunks while they fit, then the best sentences of the next chunk (scored the same way the answerer scores them), the rest dropped — with `--show-context` printing the exact fitted context and a report of what was kept, trimmed, and dropped; `--json` carries the same as a `context` object
+- **Context budget** — `ask --max-context N` caps the context the answer is drawn from to N characters: whole chunks while they fit, then the best sentences of the next chunk (scored the same way the answerer scores them), the rest dropped — with `--show-context` printing the exact fitted context and a report of what was kept, trimmed, and dropped; `--json` carries the same as a `context` object. `serve --max-context N` applies the same budget in the browser: the page shows the context line under every answer and `/ask` carries the same `context` object
 - **Incremental refresh** — `refresh` re-indexes only added/edited files, drops deleted ones, and leaves unchanged files alone (signature = mtime + size)
 - **Index stats** — `stats` shows documents, chunks, vocabulary size, per-document word counts, and the most common terms, read straight from the saved index; `--json` prints the same numbers for scripts
 - **Regression check** — `check` re-answers a saved question set after a refresh and flags answers that moved to a different document (or vanished); `--record` builds the baseline, `--fail-on-change` exits 1 for CI
@@ -27,7 +27,7 @@ TinyRAG is a minimal Retrieval-Augmented Generation pipeline built **from scratc
 - **Compare two indexes** — `compare` answers the same question set on an old index and a new one and reports what changed: same, changed text, moved to another document, newly answered, lost, or still unanswered; `-o` writes the comparison as a Markdown report, `--json` prints it for scripts
 - **Merge two indexes** — `merge` combines two indexes into one searchable index (notes + docs, v1 + v2) with IDF rebuilt over the merged corpus; exact duplicates are kept once, same-doc conflicts keep the first index's version and name the doc in the report, never silently dropped; `-o` sets the output file (default `merged.json`), `--force` overwrites it
 - **Diff two indexes** — `diff` shows what content changed between two index files, doc by doc: only in A, only in B, identical, or changed (chunk counts plus added/removed/rewritten chunk ids); `--json` prints it for scripts — run it before a merge, since a changed doc is exactly the doc `merge` resolves first-wins
-- **Ask in the browser** — `serve` starts a tiny local web UI on localhost (stdlib only, no files served from disk): type a question, get the same quoted answer the CLI gives, with its citation and evidence list; `GET /health` reports the loaded index, `POST /ask` answers JSON for scripts; `serve --index-dir DIR` serves every index in a folder with a picker in the page
+- **Ask in the browser** — `serve` starts a tiny local web UI on localhost (stdlib only, no files served from disk): type a question, get the same quoted answer the CLI gives, with its citation and evidence list; `GET /health` reports the loaded index, `POST /ask` answers JSON for scripts; `serve --index-dir DIR` serves every index in a folder with a picker in the page; `serve --max-context N` caps the context each browser answer is drawn from, the same budget `ask` uses
 - **IDF-weighted sentence picking** — rare terms (backpropagation) outrank common ones
 
 ## 🚀 Quickstart
@@ -171,6 +171,20 @@ the question — the answer is unchanged, and the context line proves it.
 can see exactly what the answer was drawn from either way. `--json` carries
 the same fit as a `context` object (`budget`, `chars_in`, `chars_out`,
 `kept`, `trimmed`, `dropped`, `truncated`, `chunks`).
+
+The same budget works in the browser — `serve --max-context N` answers
+every question from the fitted context, shows the context line under each
+answer on the page, and `/ask` carries the same `context` object scripts
+get from `ask --json`. A budget too small for any sentence is the same
+honest miss in the browser, with the context line showing 0 kept.
+
+```bash
+tinyrag serve --max-context 200
+```
+
+```
+serving your docs at http://127.0.0.1:8000 — context budget 200 chars — Ctrl+C to stop
+```
 
 A budget too small for any sentence is an honest miss, not a guess:
 
@@ -578,7 +592,7 @@ curl http://127.0.0.1:8000/health
 ```
 
 ```json
-{"ok": true, "indexes": [{"name": "index", "docs": 3, "chunks": 3}], "version": "1.11.0"}
+{"ok": true, "indexes": [{"name": "index", "docs": 3, "chunks": 3}], "max_context": null, "version": "1.13.0"}
 ```
 
 ```bash
@@ -588,7 +602,7 @@ curl -X POST http://127.0.0.1:8000/ask \
 ```
 
 ```json
-{"question": "what is backpropagation", "answer": "Training uses backpropagation: the network compares its prediction to the true answer, computes the error, and updates weights using gradient descent.", "doc": "neural-networks.txt", "chunk_id": 0, "confidence": 0.09, "sources": [{"rank": 1, "doc": "neural-networks.txt", "chunk_id": 0, "score": 0.09, "excerpt": "Neural Networks Basics A neural network is a machine learning model inspired by the human brain. It consists of layers of interconnected nodes called neurons. Each connection has a weight that adjusts…"}], "index": "index"}
+{"question": "what is backpropagation", "answer": "Training uses backpropagation: the network compares its prediction to the true answer, computes the error, and updates weights using gradient descent.", "doc": "neural-networks.txt", "chunk_id": 0, "confidence": 0.09, "sources": [{"rank": 1, "doc": "neural-networks.txt", "chunk_id": 0, "score": 0.09, "excerpt": "Neural Networks Basics A neural network is a machine learning model inspired by the human brain. It consists of layers of interconnected nodes called neurons. Each connection has a weight that adjusts…"}], "context": null, "index": "index"}
 ```
 
 The output above is real — captured from the installed package against
@@ -596,6 +610,36 @@ the bundled sample docs. An empty question gets a 400 with an honest
 error, and any route other than `/`, `/health`, or `/ask` is a 404.
 With no index file it says `no index found — run tinyrag index <folder>
 first` instead of starting an empty server.
+
+With a budget, the browser answers from the fitted context — the same
+budget `ask` uses — and the page shows the context line under the
+citation (`Context: 150 / 200 chars (1 kept, 1 trimmed, 0 dropped)`).
+`/ask` carries the same fit as a `context` object, and `/health` reports
+the budget:
+
+```bash
+tinyrag serve --max-context 200
+```
+
+```
+serving your docs at http://127.0.0.1:8000 — context budget 200 chars — Ctrl+C to stop
+```
+
+```bash
+curl -X POST http://127.0.0.1:8000/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question": "what is backpropagation"}'
+```
+
+```json
+{"question": "what is backpropagation", "answer": "Training uses backpropagation: the network compares its prediction to the true answer, computes the error, and updates weights using gradient descent.", "doc": "neural-networks.txt", "chunk_id": 0, "confidence": 0.09, "sources": [{"rank": 1, "doc": "neural-networks.txt", "chunk_id": 0, "score": 0.09, "excerpt": "Training uses backpropagation: the network compares its prediction to the true answer, computes the error, and updates weights using gradient descent."}], "context": {"budget": 200, "chars_in": 150, "chars_out": 825, "kept": 1, "trimmed": 1, "dropped": 0, "truncated": true, "chunks": [{"doc": "neural-networks.txt", "chunk_id": 0, "score": 0.09, "trimmed": true, "chars": 150, "text": "Training uses backpropagation: the network compares its prediction to the true answer, computes the error, and updates weights using gradient descent."}]}, "index": "index"}
+```
+
+The evidence excerpt is the trimmed sentence, not the full chunk — the
+answer, sources, and context are identical to what
+`ask --max-context 200 --json` prints for the same question (the test
+suite asserts exactly that). A budget too small for any sentence is the
+same honest miss in the browser, with the context line showing 0 kept.
 
 ## 🗂️ Serve several indexes
 
@@ -628,7 +672,7 @@ curl http://127.0.0.1:8000/health
 ```
 
 ```json
-{"ok": true, "indexes": [{"name": "course", "docs": 3, "chunks": 3}, {"name": "plants", "docs": 1, "chunks": 1}], "version": "1.11.0"}
+{"ok": true, "indexes": [{"name": "course", "docs": 3, "chunks": 3}, {"name": "plants", "docs": 1, "chunks": 1}], "max_context": null, "version": "1.13.0"}
 ```
 
 ```bash
@@ -694,15 +738,14 @@ installed package.
 - **Single-term queries on long docs score low** — TF-IDF cosine dilutes one rare term across a long document (measured: 0.09 on the demo corpus vs 0.29–0.30 for multi-term queries).
 - **Naive sentence splitter** — abbreviations like "e.g." can split sentences early.
 - **Small-scale design** — whole index lives in memory as JSON; fine for notes and docs, not for millions of pages.
-- **Context budget is CLI-only for now** — `serve` answers from the full top-k chunks; `--max-context` / `--show-context` don't apply in the browser yet.
 
 ## 🧪 Tests
 
 ```bash
-python -m unittest discover -s tests   # 147 tests, all passing
+python -m unittest discover -s tests   # 157 tests, all passing
 ```
 
-Covers: chunking boundaries and overlap, TF-IDF normalization and IDF weighting, cosine sanity, retrieval ranking, IDF-weighted answer picking, honest-miss behavior, index save/load roundtrip, context budget (whole-chunk fit, best-first trim in original order, no-term sentences dropped, chunk dropped when nothing fits, zero-score chunks ignored, budget validation, payload schema, format output, `ask --max-context`/`--show-context`/--json CLI incl. tiny-budget honest miss and huge-budget no-op), evidence rows (shape, zero-score drop, excerpt truncation, --sources/--json CLI, miss shows no evidence), refresh (no-change no-op, edited/added/deleted files, legacy-index rebuild, missing index/folder, --json report), stats (aggregates, per-doc rows, top terms by chunk count, empty index, largest doc, text/--json CLI, missing index), check (record fills expectations, steady on no change, changed after edit+refresh incl. honest miss, unrecorded never a failure, malformed JSON refused, text/--json CLI, --fail-on-change exit codes, missing file exits 1), search (known-term match, best-first across docs, no-overlap empty result, -k cap, agreement with ask evidence, text/--json CLI, no-match message, missing index), ask-batch (known-question answer, honest miss, counts math, agreement with ask, Markdown report, text/--json CLI, -o writes file, missing/malformed file exit 1), compare (changed/same/moved/new-answer/lost-answer/still-missed, counts math, agreement with ask on both sides, Markdown report, text/--json CLI, -o writes file, missing index/file, malformed file exit 1), merge (disjoint counts, answers from both sides, agreement with ask, IDF rebuilt over the merged corpus, exact duplicates skipped, conflict keeps first, meta merged, text/--json CLI, missing index, existing output refused without --force), diff (identical indexes, only-in-each-side, changed-doc chunk math incl. added/removed/changed ids, empty indexes, text/--json CLI, missing index, diff predicts merge conflicts), serve (browser answer agrees with the CLI, miss shape, page has the ask form and no external assets, GET / serves the page, /health schema, POST /ask round-trip incl. miss, empty-question and bad-JSON 400s, unknown-route 404, missing index message; multi-index: folder load skips junk, page has the picker, /health lists indexes, /ask routes by name, wrong-index miss, unknown/no-index 400s, payload names its index, --index-dir empty/missing/conflict messages), and a full end-to-end run over the sample docs.
+Covers: chunking boundaries and overlap, TF-IDF normalization and IDF weighting, cosine sanity, retrieval ranking, IDF-weighted answer picking, honest-miss behavior, index save/load roundtrip, context budget (whole-chunk fit, best-first trim in original order, no-term sentences dropped, chunk dropped when nothing fits, zero-score chunks ignored, budget validation, payload schema, format output, `ask --max-context`/`--show-context`/--json CLI incl. tiny-budget honest miss and huge-budget no-op), evidence rows (shape, zero-score drop, excerpt truncation, --sources/--json CLI, miss shows no evidence), refresh (no-change no-op, edited/added/deleted files, legacy-index rebuild, missing index/folder, --json report), stats (aggregates, per-doc rows, top terms by chunk count, empty index, largest doc, text/--json CLI, missing index), check (record fills expectations, steady on no change, changed after edit+refresh incl. honest miss, unrecorded never a failure, malformed JSON refused, text/--json CLI, --fail-on-change exit codes, missing file exits 1), search (known-term match, best-first across docs, no-overlap empty result, -k cap, agreement with ask evidence, text/--json CLI, no-match message, missing index), ask-batch (known-question answer, honest miss, counts math, agreement with ask, Markdown report, text/--json CLI, -o writes file, missing/malformed file exit 1), compare (changed/same/moved/new-answer/lost-answer/still-missed, counts math, agreement with ask on both sides, Markdown report, text/--json CLI, -o writes file, missing index/file, malformed file exit 1), merge (disjoint counts, answers from both sides, agreement with ask, IDF rebuilt over the merged corpus, exact duplicates skipped, conflict keeps first, meta merged, text/--json CLI, missing index, existing output refused without --force), diff (identical indexes, only-in-each-side, changed-doc chunk math incl. added/removed/changed ids, empty indexes, text/--json CLI, missing index, diff predicts merge conflicts), serve (browser answer agrees with the CLI, miss shape, page has the ask form and no external assets, GET / serves the page, /health schema, POST /ask round-trip incl. miss, empty-question and bad-JSON 400s, unknown-route 404, missing index message; multi-index: folder load skips junk, page has the picker, /health lists indexes, /ask routes by name, wrong-index miss, unknown/no-index 400s, payload names its index, --index-dir empty/missing/conflict messages; serve budget: browser answer with a budget agrees with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, /health reports the budget, page renders the context line, bad budget exits 1), and a full end-to-end run over the sample docs.
 
 ## 📁 Project structure
 
@@ -724,7 +767,7 @@ tinyrag/
 │   ├── compare.py      # compare two indexes on one question set (text/--json/-o Markdown)
 │   ├── merge.py        # merge two indexes into one (dedupe + conflict rules, --json/--force)
 │   ├── diff.py         # diff two indexes' contents (only/identical/changed docs, --json)
-│   ├── serve.py        # local web UI (localhost-only, GET / + /health, POST /ask, same ask pipeline as the CLI; --index-dir serves many indexes with a picker)
+│   ├── serve.py        # local web UI (localhost-only, GET / + /health, POST /ask, same ask pipeline as the CLI; --index-dir serves many indexes with a picker; --max-context applies the context budget in the browser)
 │   ├── store.py        # index save/load (JSON)
 │   └── data/sample_docs/  # 3 demo documents
 ├── tests/test_tinyrag.py
