@@ -224,8 +224,8 @@ class TestAskSources(unittest.TestCase):
         self.assertNotIn("Evidence:", out)
         self.assertIn("couldn't find anything", out)
 
-    def test_version_is_1_12_0(self):
-        self.assertEqual(__version__, "1.12.0")
+    def test_version_is_1_13_0(self):
+        self.assertEqual(__version__, "1.13.0")
 
 
 class TestContext(unittest.TestCase):
@@ -1646,7 +1646,8 @@ class TestServe(unittest.TestCase):
         self.assertEqual(payload, {
             "ok": True,
             "indexes": [{"name": "index", "docs": 3, "chunks": 3}],
-            "version": "1.12.0"})
+            "max_context": None,
+            "version": "1.13.0"})
 
     def test_post_ask_round_trip(self):
         status, payload = self._post(
@@ -1781,7 +1782,8 @@ class TestServeMulti(unittest.TestCase):
             "ok": True,
             "indexes": [{"name": "course", "docs": 3, "chunks": 3},
                         {"name": "plants", "docs": 1, "chunks": 1}],
-            "version": "1.12.0"})
+            "max_context": None,
+            "version": "1.13.0"})
 
     def test_ask_routes_to_named_index(self):
         status, payload = self._post(
@@ -1849,6 +1851,136 @@ class TestServeMulti(unittest.TestCase):
                   os.path.join(self.idx_dir, "course.json"),
                   "--index-dir", self.idx_dir])
         self.assertIn("not both", buf.getvalue())
+
+
+class TestServeBudget(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.idx = os.path.join(self.tmp, "index.json")
+        base = os.path.join(os.path.dirname(__file__), "..", "tinyrag",
+                            "data", "sample_docs")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["index", base, "--out", self.idx])
+        self.index = store.load_index(self.idx)
+        # A real server on localhost with a 200-char budget, ephemeral
+        # port, in a thread — same harness as TestServe.
+        self.server = serve.make_server(self.index, 0, max_context=200)
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       daemon=True)
+        self.thread.start()
+        host, port = self.server.server_address
+        self.base_url = f"http://{host}:{port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        shutil.rmtree(self.tmp)
+
+    def _get(self, path):
+        try:
+            with urllib.request.urlopen(self.base_url + path) as res:
+                return res.status, res.read().decode("utf-8"), \
+                    res.headers.get_content_type()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8"), \
+                exc.headers.get_content_type()
+
+    def _post(self, path, raw):
+        req = urllib.request.Request(
+            self.base_url + path, data=raw.encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    def test_payload_agrees_with_cli_budget(self):
+        # The browser answer with a budget must equal the terminal
+        # answer with the same budget — same pipeline, same fit.
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["ask", "what is backpropagation", "--index", self.idx,
+                  "--max-context", "200", "--json"])
+        cli = json.loads(buf.getvalue())
+        payload = serve.ask_payload(self.index, "what is backpropagation",
+                                    max_context=200)
+        self.assertEqual(payload["answer"], cli["answer"])
+        self.assertEqual(payload["doc"], cli["doc"])
+        self.assertEqual(payload["confidence"], cli["confidence"])
+        self.assertEqual(payload["sources"], cli["sources"])
+        self.assertEqual(payload["context"], cli["context"])
+
+    def test_payload_context_shape(self):
+        payload = serve.ask_payload(self.index, "what is backpropagation",
+                                    max_context=200)
+        ctx = payload["context"]
+        self.assertEqual(ctx["budget"], 200)
+        self.assertLessEqual(ctx["chars_in"], 200)
+        self.assertTrue(ctx["truncated"])
+        self.assertGreaterEqual(ctx["kept"], 1)
+        self.assertEqual(ctx["chunks"][0]["doc"], "neural-networks.txt")
+
+    def test_payload_no_budget_context_is_null(self):
+        payload = serve.ask_payload(self.index, "what is backpropagation")
+        self.assertIsNone(payload["context"])
+        budgeted = serve.ask_payload(self.index, "what is backpropagation",
+                                     max_context=200)
+        # Same answer — the sample's answer sentence fits the budget.
+        self.assertEqual(payload["answer"], budgeted["answer"])
+
+    def test_payload_tiny_budget_misses_honestly(self):
+        payload = serve.ask_payload(self.index, "what is backpropagation",
+                                    max_context=5)
+        self.assertEqual(payload["doc"], None)
+        self.assertIn("couldn't find", payload["answer"])
+        self.assertEqual(payload["context"]["kept"], 0)
+        self.assertEqual(payload["context"]["chars_in"], 0)
+
+    def test_payload_huge_budget_matches_no_budget(self):
+        plain = serve.ask_payload(self.index, "what is backpropagation")
+        huge = serve.ask_payload(self.index, "what is backpropagation",
+                                 max_context=100000)
+        self.assertEqual(huge["answer"], plain["answer"])
+        self.assertFalse(huge["context"]["truncated"])
+
+    def test_payload_bad_budget_raises(self):
+        with self.assertRaises(ValueError):
+            serve.ask_payload(self.index, "what is backpropagation",
+                              max_context=0)
+        with self.assertRaises(ValueError):
+            serve.make_server(self.index, 0, max_context=0)
+
+    def test_health_reports_budget(self):
+        status, body, ctype = self._get("/health")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["max_context"], 200)
+        self.assertEqual(payload["version"], "1.13.0")
+
+    def test_post_ask_carries_context(self):
+        status, payload = self._post(
+            "/ask", json.dumps({"question": "what is backpropagation"}))
+        self.assertEqual(status, 200)
+        ctx = payload["context"]
+        self.assertEqual(ctx["budget"], 200)
+        self.assertLessEqual(ctx["chars_in"], 200)
+        self.assertTrue(ctx["truncated"])
+        self.assertIn("backprop", payload["answer"].lower())
+
+    def test_page_renders_context_line(self):
+        html = serve.render_page(3, 3)
+        self.assertIn("data.context", html)
+        self.assertIn("Context: ", html)
+        self.assertIn("#answer .context", html)
+
+    def test_cli_bad_budget_exits_1(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit):
+                main(["serve", "--index", self.idx, "--max-context", "0"])
+        self.assertIn("max-context must be at least 1", buf.getvalue())
 
 
 if __name__ == "__main__":
