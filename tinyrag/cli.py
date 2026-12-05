@@ -106,7 +106,11 @@ def cmd_check(questions_path: str, index_path: str = DEFAULT_INDEX,
 
 def cmd_ask_batch(questions_path: str, index_path: str = DEFAULT_INDEX,
                   k: int = 3, out_path: str | None = None,
-                  as_json: bool = False) -> None:
+                  as_json: bool = False,
+                  max_context: int | None = None) -> None:
+    if max_context is not None and max_context < 1:
+        print("max-context must be at least 1")
+        sys.exit(1)
     if not os.path.exists(questions_path):
         print(f"no such file: {questions_path}")
         sys.exit(1)
@@ -118,7 +122,8 @@ def cmd_ask_batch(questions_path: str, index_path: str = DEFAULT_INDEX,
     if not os.path.exists(index_path):
         print("no index found — run `tinyrag index <folder>` first")
         return
-    payload = ask_batch_payload(load_index(index_path), questions, k=k)
+    payload = ask_batch_payload(load_index(index_path), questions, k=k,
+                                max_context=max_context)
     if as_json:
         print(json.dumps(payload, indent=2))
         return
@@ -355,6 +360,10 @@ def main(argv: list[str] | None = None) -> None:
                     help="write the answers as a Markdown report")
     pc.add_argument("--json", action="store_true",
                     help="print the answers as JSON")
+    pc.add_argument("--max-context", type=int, default=None,
+                    help="cap the context each answer is drawn from, in "
+                    "characters — same budget as ask --max-context; "
+                    "each question gets its own budget")
 
     pc = sub.add_parser("compare", help="answer the same question set "
                         "on two indexes, show what changed")
@@ -431,7 +440,7 @@ def main(argv: list[str] | None = None) -> None:
                   args.fail_on_change)
     elif args.cmd == "ask-batch":
         cmd_ask_batch(args.questions, args.index, args.k, args.o,
-                      args.json)
+                      args.json, args.max_context)
     elif args.cmd == "compare":
         cmd_compare(args.index_a, args.index_b, args.questions, args.k,
                     args.o, args.json)
