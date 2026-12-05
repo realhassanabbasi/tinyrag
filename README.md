@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-157%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-167%20passing-brightgreen?style=flat-square)
 ![Deps](https://img.shields.io/badge/dependencies-zero-blue?style=flat-square)
 [![Live demo](https://img.shields.io/badge/demo-live%20showcase-0D9488?style=flat-square)](https://realhassanabbasi.github.io/tinyrag/)
 
@@ -18,12 +18,12 @@ TinyRAG is a minimal Retrieval-Augmented Generation pipeline built **from scratc
 - **Honest misses** — below-threshold queries get "I couldn't find anything" instead of a guess
 - **Persistent index** — build once, save to JSON, ask anytime without re-indexing
 - **Evidence view** — `ask --sources N` shows the ranked chunks behind an answer (doc, chunk, score, excerpt); `--json` prints the answer plus sources for scripts
-- **Context budget** — `ask --max-context N` caps the context the answer is drawn from to N characters: whole chunks while they fit, then the best sentences of the next chunk (scored the same way the answerer scores them), the rest dropped — with `--show-context` printing the exact fitted context and a report of what was kept, trimmed, and dropped; `--json` carries the same as a `context` object. `serve --max-context N` applies the same budget in the browser: the page shows the context line under every answer and `/ask` carries the same `context` object
+- **Context budget** — `ask --max-context N` caps the context the answer is drawn from to N characters: whole chunks while they fit, then the best sentences of the next chunk (scored the same way the answerer scores them), the rest dropped — with `--show-context` printing the exact fitted context and a report of what was kept, trimmed, and dropped; `--json` carries the same as a `context` object. `serve --max-context N` applies the same budget in the browser: the page shows the context line under every answer and `/ask` carries the same `context` object; `ask-batch --max-context N` applies it to every question in a set, each answer carrying its own `context`
 - **Incremental refresh** — `refresh` re-indexes only added/edited files, drops deleted ones, and leaves unchanged files alone (signature = mtime + size)
 - **Index stats** — `stats` shows documents, chunks, vocabulary size, per-document word counts, and the most common terms, read straight from the saved index; `--json` prints the same numbers for scripts
 - **Regression check** — `check` re-answers a saved question set after a refresh and flags answers that moved to a different document (or vanished); `--record` builds the baseline, `--fail-on-change` exits 1 for CI
 - **Search the index** — `search` lists the chunks that mention a word or phrase (doc, chunk, score, excerpt) using the same retriever `ask` uses, so search results always agree with what `ask` would cite; `-k` caps the matches, `--json` prints them for scripts
-- **Answer a whole question set** — `ask-batch` runs every question in a `check` file through the same `ask` pipeline and prints the answers with sources, or writes them as a Markdown FAQ with `-o`; `--json` prints them for scripts
+- **Answer a whole question set** — `ask-batch` runs every question in a `check` file through the same `ask` pipeline and prints the answers with sources, or writes them as a Markdown FAQ with `-o`; `--max-context N` caps the context each answer is drawn from, with a context line under every answer; `--json` prints them for scripts
 - **Compare two indexes** — `compare` answers the same question set on an old index and a new one and reports what changed: same, changed text, moved to another document, newly answered, lost, or still unanswered; `-o` writes the comparison as a Markdown report, `--json` prints it for scripts
 - **Merge two indexes** — `merge` combines two indexes into one searchable index (notes + docs, v1 + v2) with IDF rebuilt over the merged corpus; exact duplicates are kept once, same-doc conflicts keep the first index's version and name the doc in the report, never silently dropped; `-o` sets the output file (default `merged.json`), `--force` overwrites it
 - **Diff two indexes** — `diff` shows what content changed between two index files, doc by doc: only in A, only in B, identical, or changed (chunk counts plus added/removed/rewritten chunk ids); `--json` prints it for scripts — run it before a merge, since a changed doc is exactly the doc `merge` resolves first-wins
@@ -177,6 +177,12 @@ every question from the fitted context, shows the context line under each
 answer on the page, and `/ask` carries the same `context` object scripts
 get from `ask --json`. A budget too small for any sentence is the same
 honest miss in the browser, with the context line showing 0 kept.
+
+It works the same way for a whole question set — `ask-batch
+--max-context N` gives every question its own budget of N characters,
+so a batch report proves what each answer was drawn from, question by
+question. The budget is per question, not shared across the set: a
+long answer to question one never starves question two.
 
 ```bash
 tinyrag serve --max-context 200
@@ -437,11 +443,39 @@ tinyrag ask-batch questions.json -o answers.md
 wrote 2 answers (1 missed) to answers.md
 ```
 
+`--max-context N` applies the same per-question budget `ask` uses:
+every answer is drawn only from its fitted context, and each block
+carries its own context line — the Markdown report carries one too, so
+the FAQ page shows what every answer was drawn from:
+
+```bash
+tinyrag ask-batch questions.json --max-context 200
+```
+
+```
+3 questions · 2 answered, 1 missed:
+
+1. What is backpropagation?
+   A: Training uses backpropagation: the network compares its prediction to the true answer, computes the error, and updates weights using gradient descent.
+   ↳ neural-networks.txt (chunk 0, confidence 0.09)
+   context: 150 / 200 chars (1 kept, 1 trimmed, 0 dropped)
+
+2. How does RAG reduce hallucinations?
+   A: RAG reduces hallucinations because answers are grounded in real documents.
+   ↳ rag-explained.txt (chunk 0, confidence 0.29)
+   context: 74 / 200 chars (1 kept, 1 trimmed, 0 dropped)
+
+3. What is the capital of France?
+   A: I couldn't find anything relevant in your documents.
+   context: 0 / 200 chars (0 kept, 0 trimmed, 0 dropped)
+```
+
 For scripts, `--json` prints the report (`questions`, `total`,
-`answered`, `missed`) as pure JSON. A missing file exits 1, a
-malformed question set is refused outright (same as `check`), and
-with no index file it says `no index found — run tinyrag index
-<folder> first`.
+`answered`, `missed`, `max_context`) as pure JSON, each row carrying
+its own `context` object (or `null` without a budget). A missing file
+exits 1, a malformed question set is refused outright (same as
+`check`), a budget below 1 exits 1, and with no index file it says
+`no index found — run tinyrag index <folder> first`.
 
 ## 🔀 Compare two indexes
 
@@ -592,7 +626,7 @@ curl http://127.0.0.1:8000/health
 ```
 
 ```json
-{"ok": true, "indexes": [{"name": "index", "docs": 3, "chunks": 3}], "max_context": null, "version": "1.13.0"}
+{"ok": true, "indexes": [{"name": "index", "docs": 3, "chunks": 3}], "max_context": null, "version": "1.14.0"}
 ```
 
 ```bash
@@ -672,7 +706,7 @@ curl http://127.0.0.1:8000/health
 ```
 
 ```json
-{"ok": true, "indexes": [{"name": "course", "docs": 3, "chunks": 3}, {"name": "plants", "docs": 1, "chunks": 1}], "max_context": null, "version": "1.13.0"}
+{"ok": true, "indexes": [{"name": "course", "docs": 3, "chunks": 3}, {"name": "plants", "docs": 1, "chunks": 1}], "max_context": null, "version": "1.14.0"}
 ```
 
 ```bash
@@ -742,10 +776,10 @@ installed package.
 ## 🧪 Tests
 
 ```bash
-python -m unittest discover -s tests   # 157 tests, all passing
+python -m unittest discover -s tests   # 167 tests, all passing
 ```
 
-Covers: chunking boundaries and overlap, TF-IDF normalization and IDF weighting, cosine sanity, retrieval ranking, IDF-weighted answer picking, honest-miss behavior, index save/load roundtrip, context budget (whole-chunk fit, best-first trim in original order, no-term sentences dropped, chunk dropped when nothing fits, zero-score chunks ignored, budget validation, payload schema, format output, `ask --max-context`/`--show-context`/--json CLI incl. tiny-budget honest miss and huge-budget no-op), evidence rows (shape, zero-score drop, excerpt truncation, --sources/--json CLI, miss shows no evidence), refresh (no-change no-op, edited/added/deleted files, legacy-index rebuild, missing index/folder, --json report), stats (aggregates, per-doc rows, top terms by chunk count, empty index, largest doc, text/--json CLI, missing index), check (record fills expectations, steady on no change, changed after edit+refresh incl. honest miss, unrecorded never a failure, malformed JSON refused, text/--json CLI, --fail-on-change exit codes, missing file exits 1), search (known-term match, best-first across docs, no-overlap empty result, -k cap, agreement with ask evidence, text/--json CLI, no-match message, missing index), ask-batch (known-question answer, honest miss, counts math, agreement with ask, Markdown report, text/--json CLI, -o writes file, missing/malformed file exit 1), compare (changed/same/moved/new-answer/lost-answer/still-missed, counts math, agreement with ask on both sides, Markdown report, text/--json CLI, -o writes file, missing index/file, malformed file exit 1), merge (disjoint counts, answers from both sides, agreement with ask, IDF rebuilt over the merged corpus, exact duplicates skipped, conflict keeps first, meta merged, text/--json CLI, missing index, existing output refused without --force), diff (identical indexes, only-in-each-side, changed-doc chunk math incl. added/removed/changed ids, empty indexes, text/--json CLI, missing index, diff predicts merge conflicts), serve (browser answer agrees with the CLI, miss shape, page has the ask form and no external assets, GET / serves the page, /health schema, POST /ask round-trip incl. miss, empty-question and bad-JSON 400s, unknown-route 404, missing index message; multi-index: folder load skips junk, page has the picker, /health lists indexes, /ask routes by name, wrong-index miss, unknown/no-index 400s, payload names its index, --index-dir empty/missing/conflict messages; serve budget: browser answer with a budget agrees with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, /health reports the budget, page renders the context line, bad budget exits 1), and a full end-to-end run over the sample docs.
+Covers: chunking boundaries and overlap, TF-IDF normalization and IDF weighting, cosine sanity, retrieval ranking, IDF-weighted answer picking, honest-miss behavior, index save/load roundtrip, context budget (whole-chunk fit, best-first trim in original order, no-term sentences dropped, chunk dropped when nothing fits, zero-score chunks ignored, budget validation, payload schema, format output, `ask --max-context`/`--show-context`/--json CLI incl. tiny-budget honest miss and huge-budget no-op), evidence rows (shape, zero-score drop, excerpt truncation, --sources/--json CLI, miss shows no evidence), refresh (no-change no-op, edited/added/deleted files, legacy-index rebuild, missing index/folder, --json report), stats (aggregates, per-doc rows, top terms by chunk count, empty index, largest doc, text/--json CLI, missing index), check (record fills expectations, steady on no change, changed after edit+refresh incl. honest miss, unrecorded never a failure, malformed JSON refused, text/--json CLI, --fail-on-change exit codes, missing file exits 1), search (known-term match, best-first across docs, no-overlap empty result, -k cap, agreement with ask evidence, text/--json CLI, no-match message, missing index), ask-batch (known-question answer, honest miss, counts math, agreement with ask, Markdown report, text/--json CLI, -o writes file, missing/malformed file exit 1; batch budget: rows agree with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, bad budget raises/exits 1, text/Markdown/--json carry the context line), compare (changed/same/moved/new-answer/lost-answer/still-missed, counts math, agreement with ask on both sides, Markdown report, text/--json CLI, -o writes file, missing index/file, malformed file exit 1), merge (disjoint counts, answers from both sides, agreement with ask, IDF rebuilt over the merged corpus, exact duplicates skipped, conflict keeps first, meta merged, text/--json CLI, missing index, existing output refused without --force), diff (identical indexes, only-in-each-side, changed-doc chunk math incl. added/removed/changed ids, empty indexes, text/--json CLI, missing index, diff predicts merge conflicts), serve (browser answer agrees with the CLI, miss shape, page has the ask form and no external assets, GET / serves the page, /health schema, POST /ask round-trip incl. miss, empty-question and bad-JSON 400s, unknown-route 404, missing index message; multi-index: folder load skips junk, page has the picker, /health lists indexes, /ask routes by name, wrong-index miss, unknown/no-index 400s, payload names its index, --index-dir empty/missing/conflict messages; serve budget: browser answer with a budget agrees with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, /health reports the budget, page renders the context line, bad budget exits 1), and a full end-to-end run over the sample docs.
 
 ## 📁 Project structure
 
@@ -763,7 +797,7 @@ tinyrag/
 │   ├── stats.py        # index stats (docs/chunks/vocab/top terms)
 │   ├── check.py        # regression check (saved question set, --record/--fail-on-change)
 │   ├── search.py       # search the index (matching chunks, -k/--json)
-│   ├── ask_batch.py    # answer a whole question set (text/--json/-o Markdown)
+│   ├── ask_batch.py    # answer a whole question set (text/--json/-o Markdown, per-question --max-context)
 │   ├── compare.py      # compare two indexes on one question set (text/--json/-o Markdown)
 │   ├── merge.py        # merge two indexes into one (dedupe + conflict rules, --json/--force)
 │   ├── diff.py         # diff two indexes' contents (only/identical/changed docs, --json)
