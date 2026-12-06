@@ -224,8 +224,8 @@ class TestAskSources(unittest.TestCase):
         self.assertNotIn("Evidence:", out)
         self.assertIn("couldn't find anything", out)
 
-    def test_version_is_1_14_0(self):
-        self.assertEqual(__version__, "1.14.0")
+    def test_version_is_1_15_0(self):
+        self.assertEqual(__version__, "1.15.0")
 
 
 class TestContext(unittest.TestCase):
@@ -791,6 +791,133 @@ class TestCheck(unittest.TestCase):
         self.assertIn("no such file", buf.getvalue())
 
 
+class TestCheckBudget(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.docs = os.path.join(self.tmp, "docs")
+        os.makedirs(self.docs)
+        self.idx = os.path.join(self.tmp, "index.json")
+        self.qfile = os.path.join(self.tmp, "questions.json")
+        # Real sentences, so the budget can trim a chunk instead of
+        # dropping it whole: one chunk per doc (30 short sentences each).
+        self._write("a.txt", "Alpha beta gamma. " * 30)
+        self._write("b.txt", "Delta epsilon zeta. " * 30)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["index", self.docs, "--out", self.idx])
+        self._write_questions([
+            {"question": "what is alpha beta", "expect": "a.txt"},
+            {"question": "what is delta epsilon", "expect": "b.txt"},
+        ])
+        self.index = store.load_index(self.idx)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _write(self, name, text):
+        with open(os.path.join(self.docs, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _write_questions(self, entries):
+        with open(self.qfile, "w", encoding="utf-8") as f:
+            json.dump({"questions": entries}, f)
+
+    def _payload(self, max_context=None):
+        questions = check.load_questions(self.qfile)
+        return check.check_payload(self.index, questions,
+                                   max_context=max_context)
+
+    def _run(self, *argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["check", self.qfile, "--index", self.idx, *argv])
+        return buf.getvalue()
+
+    def test_rows_agree_with_ask_budget(self):
+        # The check row with a budget must equal the one-off ask with
+        # the same budget — same pipeline, same fit, per question.
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["ask", "what is alpha beta", "--index", self.idx,
+                  "--max-context", "200", "--json"])
+        cli = json.loads(buf.getvalue())
+        row = self._payload(max_context=200)["results"][0]
+        self.assertEqual(row["now"], cli["doc"])
+        self.assertEqual(row["confidence"], cli["confidence"])
+        self.assertEqual(row["context"], cli["context"])
+        self.assertEqual(row["verdict"], "steady")
+
+    def test_payload_carries_budget_and_context(self):
+        payload = self._payload(max_context=200)
+        self.assertEqual(payload["max_context"], 200)
+        row = payload["results"][0]
+        self.assertEqual(row["context"]["budget"], 200)
+        self.assertLessEqual(row["context"]["chars_in"], 200)
+        self.assertTrue(row["context"]["truncated"])
+        plain = self._payload()
+        self.assertIsNone(plain["max_context"])
+        for row in plain["results"]:
+            self.assertIsNone(row["context"])
+
+    def test_tiny_budget_flags_change_honestly(self):
+        # Baseline says a.txt; under a 5-char budget nothing fits,
+        # so the answer vanishes — a change, not a pass.
+        payload = self._payload(max_context=5)
+        row = payload["results"][0]
+        self.assertEqual(row["verdict"], "changed")
+        self.assertIsNone(row["now"])
+        self.assertEqual(row["context"]["kept"], 0)
+
+    def test_record_under_budget_guards_budgeted_answers(self):
+        recorded = check.record_expectations(
+            self.index, check.load_questions(self.qfile), max_context=200)
+        self.assertEqual(recorded[0]["expect"], "a.txt")
+        self.assertEqual(recorded[1]["expect"], "b.txt")
+        payload = check.check_payload(self.index, recorded,
+                                      max_context=200)
+        self.assertEqual(payload["steady"], 2)
+        self.assertEqual(payload["changed"], 0)
+
+    def test_bad_budget_raises(self):
+        with self.assertRaises(ValueError):
+            self._payload(max_context=0)
+        with self.assertRaises(ValueError):
+            check.record_expectations(
+                self.index, check.load_questions(self.qfile),
+                max_context=0)
+
+    def test_cli_text_names_budget_in_summary(self):
+        out = self._run("--max-context", "200")
+        self.assertIn("2 checked: 2 steady, 0 changed", out)
+        self.assertIn("(budget 200 chars/question)", out)
+        plain = self._run()
+        self.assertNotIn("budget", plain)
+
+    def test_cli_json_carries_budget(self):
+        payload = json.loads(self._run("--max-context", "200", "--json"))
+        self.assertEqual(payload["max_context"], 200)
+        self.assertEqual(payload["results"][0]["context"]["budget"], 200)
+
+    def test_cli_record_names_budget(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["check", self.qfile, "--index", self.idx, "--record",
+                  "--max-context", "200"])
+        self.assertIn("recorded 2 expectation(s) in", buf.getvalue())
+        self.assertIn("(budget 200 chars/question)", buf.getvalue())
+        recorded = check.load_questions(self.qfile)
+        self.assertEqual(recorded[0]["expect"], "a.txt")
+
+    def test_cli_bad_budget_exits_1(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as cm:
+                main(["check", self.qfile, "--index", self.idx,
+                      "--max-context", "0"])
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("max-context must be at least 1", buf.getvalue())
+
+
 class TestSearch(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -1305,15 +1432,19 @@ class TestCompare(unittest.TestCase):
     def test_cli_json_schema(self):
         payload = json.loads(self._run(self.qs, "--json"))
         self.assertEqual(sorted(payload),
-                         ["changed", "lost_answer", "moved", "new_answer",
-                          "questions", "same", "still_missed", "total"])
+                         ["changed", "lost_answer", "max_context", "moved",
+                          "new_answer", "questions", "same", "still_missed",
+                          "total"])
         self.assertEqual(payload["total"], 5)
         self.assertEqual(payload["changed"], 1)
+        self.assertIsNone(payload["max_context"])
         row = payload["questions"][0]
         self.assertEqual(sorted(row),
                          ["answer_a", "answer_b", "confidence_a",
-                          "confidence_b", "doc_a", "doc_b", "question",
-                          "status"])
+                          "confidence_b", "context_a", "context_b",
+                          "doc_a", "doc_b", "question", "status"])
+        self.assertIsNone(row["context_a"])
+        self.assertIsNone(row["context_b"])
 
     def test_cli_writes_markdown_file(self):
         report = os.path.join(self.tmp, "comparison.md")
@@ -1348,6 +1479,140 @@ class TestCompare(unittest.TestCase):
         with self.assertRaises(SystemExit) as ctx:
             self._run(bad)
         self.assertEqual(ctx.exception.code, 1)
+
+
+class TestCompareBudget(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.docs_a = os.path.join(self.tmp, "docs_a")
+        self.docs_b = os.path.join(self.tmp, "docs_b")
+        os.makedirs(self.docs_a)
+        os.makedirs(self.docs_b)
+        self.idx_a = os.path.join(self.tmp, "index_a.json")
+        self.idx_b = os.path.join(self.tmp, "index_b.json")
+        self.qs = os.path.join(self.tmp, "questions.json")
+        self._write(self.docs_a, "a.txt",
+                    "Alpha is first. Beta is second. "
+                    "Wombats dig burrows.")
+        self._write(self.docs_a, "b.txt",
+                    "Rivers flow to the sea. "
+                    "Mountains rise above the clouds.")
+        self._write(self.docs_b, "a.txt",
+                    "Alpha is first. Beta is second. "
+                    "Alpha beta together.")
+        self._write(self.docs_b, "b.txt",
+                    "Rivers flow to the sea. "
+                    "Mountains rise above the clouds. "
+                    "Quokkas are small marsupials.")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["index", self.docs_a, "--out", self.idx_a])
+            main(["index", self.docs_b, "--out", self.idx_b])
+        self._write_questions([
+            {"question": "what is alpha beta"},
+            {"question": "where does the river flow"},
+            {"question": "what are quokkas"},
+            {"question": "zebra xylophone"},
+        ])
+        self.index_a = store.load_index(self.idx_a)
+        self.index_b = store.load_index(self.idx_b)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _write(self, folder, name, text):
+        with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _write_questions(self, entries):
+        with open(self.qs, "w", encoding="utf-8") as f:
+            json.dump({"questions": entries}, f)
+
+    def _payload(self, max_context=None):
+        questions = check.load_questions(self.qs)
+        return compare.compare_payload(self.index_a, self.index_b,
+                                       questions,
+                                       max_context=max_context)
+
+    def _run(self, *argv):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["compare", self.idx_a, self.idx_b, *argv])
+        return buf.getvalue()
+
+    def test_rows_agree_with_ask_budget_both_sides(self):
+        # Each side of a budgeted row must equal what ask_one gives
+        # on that index with the same budget.
+        row = self._payload(max_context=200)["questions"][0]
+        a = ask_batch.ask_one(self.index_a, "what is alpha beta",
+                              max_context=200)
+        b = ask_batch.ask_one(self.index_b, "what is alpha beta",
+                              max_context=200)
+        self.assertEqual(row["answer_a"], a["answer"])
+        self.assertEqual(row["answer_b"], b["answer"])
+        self.assertEqual(row["doc_a"], a["doc"])
+        self.assertEqual(row["doc_b"], b["doc"])
+        self.assertEqual(row["context_a"], a["context"])
+        self.assertEqual(row["context_b"], b["context"])
+        self.assertEqual(row["status"], "changed")
+
+    def test_payload_carries_budget_and_contexts(self):
+        payload = self._payload(max_context=200)
+        self.assertEqual(payload["max_context"], 200)
+        row = payload["questions"][0]
+        self.assertEqual(row["context_a"]["budget"], 200)
+        self.assertEqual(row["context_b"]["budget"], 200)
+        plain = self._payload()
+        self.assertIsNone(plain["max_context"])
+        for row in plain["questions"]:
+            self.assertIsNone(row["context_a"])
+            self.assertIsNone(row["context_b"])
+
+    def test_tiny_budget_flips_status_honestly(self):
+        # No sentence fits in 10 chars on either side, so a question
+        # that was "changed" becomes "still-missed" under the budget.
+        row = self._payload(max_context=10)["questions"][0]
+        self.assertEqual(row["status"], "still-missed")
+        self.assertIsNone(row["doc_a"])
+        self.assertIsNone(row["doc_b"])
+        self.assertEqual(row["context_a"]["kept"], 0)
+
+    def test_bad_budget_raises(self):
+        with self.assertRaises(ValueError):
+            self._payload(max_context=0)
+
+    def test_cli_text_shows_context_lines_and_budget(self):
+        out = self._run(self.qs, "--max-context", "200")
+        self.assertIn("budget 200 chars/question", out)
+        self.assertIn("context: ", out)
+        self.assertIn("/ 200 chars", out)
+        plain = self._run(self.qs)
+        self.assertNotIn("context:", plain)
+        self.assertNotIn("budget", plain)
+
+    def test_cli_json_carries_budget(self):
+        payload = json.loads(self._run(self.qs, "--max-context", "200",
+                                       "--json"))
+        self.assertEqual(payload["max_context"], 200)
+        row = payload["questions"][0]
+        self.assertEqual(row["context_a"]["budget"], 200)
+        self.assertEqual(row["context_b"]["budget"], 200)
+
+    def test_cli_bad_budget_exits_1(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as cm:
+                main(["compare", self.idx_a, self.idx_b, self.qs,
+                      "--max-context", "0"])
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("max-context must be at least 1", buf.getvalue())
+
+    def test_markdown_carries_context_lines(self):
+        md = compare.compare_markdown(self._payload(max_context=200))
+        self.assertIn("*Context: ", md)
+        self.assertIn("/ 200 chars", md)
+        plain = compare.compare_markdown(self._payload())
+        self.assertNotIn("Context:", plain)
 
 
 class TestMerge(unittest.TestCase):
@@ -1776,7 +2041,7 @@ class TestServe(unittest.TestCase):
             "ok": True,
             "indexes": [{"name": "index", "docs": 3, "chunks": 3}],
             "max_context": None,
-            "version": "1.14.0"})
+            "version": "1.15.0"})
 
     def test_post_ask_round_trip(self):
         status, payload = self._post(
@@ -1912,7 +2177,7 @@ class TestServeMulti(unittest.TestCase):
             "indexes": [{"name": "course", "docs": 3, "chunks": 3},
                         {"name": "plants", "docs": 1, "chunks": 1}],
             "max_context": None,
-            "version": "1.14.0"})
+            "version": "1.15.0"})
 
     def test_ask_routes_to_named_index(self):
         status, payload = self._post(
@@ -2086,7 +2351,7 @@ class TestServeBudget(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertEqual(payload["max_context"], 200)
-        self.assertEqual(payload["version"], "1.14.0")
+        self.assertEqual(payload["version"], "1.15.0")
 
     def test_post_ask_carries_context(self):
         status, payload = self._post(
