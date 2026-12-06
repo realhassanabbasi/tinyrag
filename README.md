@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-167%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-184%20passing-brightgreen?style=flat-square)
 ![Deps](https://img.shields.io/badge/dependencies-zero-blue?style=flat-square)
 [![Live demo](https://img.shields.io/badge/demo-live%20showcase-0D9488?style=flat-square)](https://realhassanabbasi.github.io/tinyrag/)
 
@@ -18,13 +18,13 @@ TinyRAG is a minimal Retrieval-Augmented Generation pipeline built **from scratc
 - **Honest misses** — below-threshold queries get "I couldn't find anything" instead of a guess
 - **Persistent index** — build once, save to JSON, ask anytime without re-indexing
 - **Evidence view** — `ask --sources N` shows the ranked chunks behind an answer (doc, chunk, score, excerpt); `--json` prints the answer plus sources for scripts
-- **Context budget** — `ask --max-context N` caps the context the answer is drawn from to N characters: whole chunks while they fit, then the best sentences of the next chunk (scored the same way the answerer scores them), the rest dropped — with `--show-context` printing the exact fitted context and a report of what was kept, trimmed, and dropped; `--json` carries the same as a `context` object. `serve --max-context N` applies the same budget in the browser: the page shows the context line under every answer and `/ask` carries the same `context` object; `ask-batch --max-context N` applies it to every question in a set, each answer carrying its own `context`
+- **Context budget** — `ask --max-context N` caps the context the answer is drawn from to N characters: whole chunks while they fit, then the best sentences of the next chunk (scored the same way the answerer scores them), the rest dropped — with `--show-context` printing the exact fitted context and a report of what was kept, trimmed, and dropped; `--json` carries the same as a `context` object. `serve --max-context N` applies the same budget in the browser: the page shows the context line under every answer and `/ask` carries the same `context` object; `ask-batch --max-context N` applies it to every question in a set, each answer carrying its own `context`; `check --max-context N` and `compare --max-context N` apply it to the regression check and the two-index comparison, so the guard rails judge the answers the budget actually gives
 - **Incremental refresh** — `refresh` re-indexes only added/edited files, drops deleted ones, and leaves unchanged files alone (signature = mtime + size)
 - **Index stats** — `stats` shows documents, chunks, vocabulary size, per-document word counts, and the most common terms, read straight from the saved index; `--json` prints the same numbers for scripts
-- **Regression check** — `check` re-answers a saved question set after a refresh and flags answers that moved to a different document (or vanished); `--record` builds the baseline, `--fail-on-change` exits 1 for CI
+- **Regression check** — `check` re-answers a saved question set after a refresh and flags answers that moved to a different document (or vanished); `--record` builds the baseline, `--fail-on-change` exits 1 for CI; `--max-context N` records and checks under the same budget `ask` uses, so the check guards the answers the budget actually gives
 - **Search the index** — `search` lists the chunks that mention a word or phrase (doc, chunk, score, excerpt) using the same retriever `ask` uses, so search results always agree with what `ask` would cite; `-k` caps the matches, `--json` prints them for scripts
 - **Answer a whole question set** — `ask-batch` runs every question in a `check` file through the same `ask` pipeline and prints the answers with sources, or writes them as a Markdown FAQ with `-o`; `--max-context N` caps the context each answer is drawn from, with a context line under every answer; `--json` prints them for scripts
-- **Compare two indexes** — `compare` answers the same question set on an old index and a new one and reports what changed: same, changed text, moved to another document, newly answered, lost, or still unanswered; `-o` writes the comparison as a Markdown report, `--json` prints it for scripts
+- **Compare two indexes** — `compare` answers the same question set on an old index and a new one and reports what changed: same, changed text, moved to another document, newly answered, lost, or still unanswered; `-o` writes the comparison as a Markdown report, `--json` prints it for scripts; `--max-context N` answers both sides from the same budget, with a context line under each side
 - **Merge two indexes** — `merge` combines two indexes into one searchable index (notes + docs, v1 + v2) with IDF rebuilt over the merged corpus; exact duplicates are kept once, same-doc conflicts keep the first index's version and name the doc in the report, never silently dropped; `-o` sets the output file (default `merged.json`), `--force` overwrites it
 - **Diff two indexes** — `diff` shows what content changed between two index files, doc by doc: only in A, only in B, identical, or changed (chunk counts plus added/removed/rewritten chunk ids); `--json` prints it for scripts — run it before a merge, since a changed doc is exactly the doc `merge` resolves first-wins
 - **Ask in the browser** — `serve` starts a tiny local web UI on localhost (stdlib only, no files served from disk): type a question, get the same quoted answer the CLI gives, with its citation and evidence list; `GET /health` reports the loaded index, `POST /ask` answers JSON for scripts; `serve --index-dir DIR` serves every index in a folder with a picker in the page; `serve --max-context N` caps the context each browser answer is drawn from, the same budget `ask` uses
@@ -183,6 +183,39 @@ It works the same way for a whole question set — `ask-batch
 so a batch report proves what each answer was drawn from, question by
 question. The budget is per question, not shared across the set: a
 long answer to question one never starves question two.
+
+The guard rails use the same budget. `check --max-context N` records
+and re-answers every question from the fitted context, so a baseline
+recorded under a budget guards the answers the budget actually gives —
+a doc edit that changes the budgeted answer is flagged even when the
+full-context answer never moved. The summary names the budget, and
+`--json` carries each row's fit as `context` alongside the verdict.
+`compare --max-context N` answers both sides from the same budget and
+prints a context line under each side, so a comparison judges the
+budgeted answers production actually serves:
+
+```bash
+tinyrag check questions.json --record --max-context 200
+```
+
+```
+recorded 3 expectation(s) in questions.json (budget 200 chars/question)
+  what is backpropagation? → neural-networks.txt
+  what is python used for in machine learning? → python-ml.txt
+  how does RAG reduce hallucinations? → rag-explained.txt
+```
+
+```bash
+tinyrag check questions.json --max-context 200
+```
+
+```
+  ✓ what is backpropagation? — neural-networks.txt (0.09)
+  ✓ what is python used for in machine learning? — python-ml.txt (0.41)
+  ✓ how does RAG reduce hallucinations? — rag-explained.txt (0.29)
+
+3 checked: 3 steady, 0 changed (budget 200 chars/question)
+```
 
 ```bash
 tinyrag serve --max-context 200
@@ -355,6 +388,17 @@ recorded. For scripts, `--json` prints the report (`results`,
 straight into CI. A missing question file or malformed JSON is refused
 outright (exit 1) instead of running a half-check.
 
+If you serve with a budget, check with the same one. `check
+--max-context N` records and re-answers every question from the fitted
+context — the same `ask --max-context` pipeline, per question — so the
+baseline guards the answers the budget actually gives. The summary
+names the budget (`3 checked: 3 steady, 0 changed (budget 200
+chars/question)`), `--record` notes it when it writes the baseline,
+and `--json` carries each row's fit as `context` plus a top-level
+`max_context`. A budget too small for any sentence is flagged as a
+change (the answer vanished under the budget), never silently passed.
+Without a budget the check behaves exactly as before.
+
 ## 🔍 Search the index
 
 `ask` answers one question with one sentence; `stats` counts what is
@@ -521,6 +565,33 @@ pure JSON. A missing question file exits 1, a malformed question set
 is refused outright, and a missing index file names which side is
 missing (`no first index found at ...`).
 
+The comparison can run under a budget too. `compare --max-context N`
+answers both sides from the same per-question budget — the same
+`ask --max-context` pipeline — and prints a context line under each
+side, so the statuses judge the answers the budget actually gives:
+
+```bash
+tinyrag compare index-v1.json index-v2.json questions.json --max-context 200
+```
+
+```
+3 questions · 2 same, 1 changed · budget 200 chars/question:
+
+3. how does RAG reduce hallucinations? [changed]
+   A: RAG reduces hallucinations because answers are grounded in real documents.
+      ↳ rag-explained.txt (confidence 0.29)
+      context: 74 / 200 chars (1 kept, 1 trimmed, 0 dropped)
+   B: Hallucinations drop when RAG reduces guessing by grounding answers in retrieved text.
+      ↳ rag-explained.txt (confidence 0.29)
+      context: 85 / 200 chars (1 kept, 1 trimmed, 0 dropped)
+```
+
+The Markdown report carries the same context lines (`*Context: ...*`
+under each side), and `--json` carries both sides' fits as
+`context_a` / `context_b` plus a top-level `max_context`. A budget so
+small that nothing fits on either side reports `still-missed`, never a
+guessed comparison. Without a budget the comparison is unchanged.
+
 ## 🔀 Merge two indexes
 
 `compare` looks at two indexes side by side; it never lets you ask
@@ -626,7 +697,7 @@ curl http://127.0.0.1:8000/health
 ```
 
 ```json
-{"ok": true, "indexes": [{"name": "index", "docs": 3, "chunks": 3}], "max_context": null, "version": "1.14.0"}
+{"ok": true, "indexes": [{"name": "index", "docs": 3, "chunks": 3}], "max_context": null, "version": "1.15.0"}
 ```
 
 ```bash
@@ -706,7 +777,7 @@ curl http://127.0.0.1:8000/health
 ```
 
 ```json
-{"ok": true, "indexes": [{"name": "course", "docs": 3, "chunks": 3}, {"name": "plants", "docs": 1, "chunks": 1}], "max_context": null, "version": "1.14.0"}
+{"ok": true, "indexes": [{"name": "course", "docs": 3, "chunks": 3}, {"name": "plants", "docs": 1, "chunks": 1}], "max_context": null, "version": "1.15.0"}
 ```
 
 ```bash
@@ -776,10 +847,10 @@ installed package.
 ## 🧪 Tests
 
 ```bash
-python -m unittest discover -s tests   # 167 tests, all passing
+python -m unittest discover -s tests   # 184 tests, all passing
 ```
 
-Covers: chunking boundaries and overlap, TF-IDF normalization and IDF weighting, cosine sanity, retrieval ranking, IDF-weighted answer picking, honest-miss behavior, index save/load roundtrip, context budget (whole-chunk fit, best-first trim in original order, no-term sentences dropped, chunk dropped when nothing fits, zero-score chunks ignored, budget validation, payload schema, format output, `ask --max-context`/`--show-context`/--json CLI incl. tiny-budget honest miss and huge-budget no-op), evidence rows (shape, zero-score drop, excerpt truncation, --sources/--json CLI, miss shows no evidence), refresh (no-change no-op, edited/added/deleted files, legacy-index rebuild, missing index/folder, --json report), stats (aggregates, per-doc rows, top terms by chunk count, empty index, largest doc, text/--json CLI, missing index), check (record fills expectations, steady on no change, changed after edit+refresh incl. honest miss, unrecorded never a failure, malformed JSON refused, text/--json CLI, --fail-on-change exit codes, missing file exits 1), search (known-term match, best-first across docs, no-overlap empty result, -k cap, agreement with ask evidence, text/--json CLI, no-match message, missing index), ask-batch (known-question answer, honest miss, counts math, agreement with ask, Markdown report, text/--json CLI, -o writes file, missing/malformed file exit 1; batch budget: rows agree with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, bad budget raises/exits 1, text/Markdown/--json carry the context line), compare (changed/same/moved/new-answer/lost-answer/still-missed, counts math, agreement with ask on both sides, Markdown report, text/--json CLI, -o writes file, missing index/file, malformed file exit 1), merge (disjoint counts, answers from both sides, agreement with ask, IDF rebuilt over the merged corpus, exact duplicates skipped, conflict keeps first, meta merged, text/--json CLI, missing index, existing output refused without --force), diff (identical indexes, only-in-each-side, changed-doc chunk math incl. added/removed/changed ids, empty indexes, text/--json CLI, missing index, diff predicts merge conflicts), serve (browser answer agrees with the CLI, miss shape, page has the ask form and no external assets, GET / serves the page, /health schema, POST /ask round-trip incl. miss, empty-question and bad-JSON 400s, unknown-route 404, missing index message; multi-index: folder load skips junk, page has the picker, /health lists indexes, /ask routes by name, wrong-index miss, unknown/no-index 400s, payload names its index, --index-dir empty/missing/conflict messages; serve budget: browser answer with a budget agrees with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, /health reports the budget, page renders the context line, bad budget exits 1), and a full end-to-end run over the sample docs.
+Covers: chunking boundaries and overlap, TF-IDF normalization and IDF weighting, cosine sanity, retrieval ranking, IDF-weighted answer picking, honest-miss behavior, index save/load roundtrip, context budget (whole-chunk fit, best-first trim in original order, no-term sentences dropped, chunk dropped when nothing fits, zero-score chunks ignored, budget validation, payload schema, format output, `ask --max-context`/`--show-context`/--json CLI incl. tiny-budget honest miss and huge-budget no-op), evidence rows (shape, zero-score drop, excerpt truncation, --sources/--json CLI, miss shows no evidence), refresh (no-change no-op, edited/added/deleted files, legacy-index rebuild, missing index/folder, --json report), stats (aggregates, per-doc rows, top terms by chunk count, empty index, largest doc, text/--json CLI, missing index), check (record fills expectations, steady on no change, changed after edit+refresh incl. honest miss, unrecorded never a failure, malformed JSON refused, text/--json CLI, --fail-on-change exit codes, missing file exits 1; check budget: rows agree with `ask --max-context` incl. the context object, tiny-budget change flagged honestly, record under a budget guards budgeted answers, bad budget raises/exits 1, text/--json/--record name the budget), search (known-term match, best-first across docs, no-overlap empty result, -k cap, agreement with ask evidence, text/--json CLI, no-match message, missing index), ask-batch (known-question answer, honest miss, counts math, agreement with ask, Markdown report, text/--json CLI, -o writes file, missing/malformed file exit 1; batch budget: rows agree with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, bad budget raises/exits 1, text/Markdown/--json carry the context line), compare (changed/same/moved/new-answer/lost-answer/still-missed, counts math, agreement with ask on both sides, Markdown report, text/--json CLI, -o writes file, missing index/file, malformed file exit 1; compare budget: rows agree with `ask --max-context` on both sides incl. both context objects, tiny-budget status flip to still-missed, bad budget raises/exits 1, text/Markdown/--json carry the context lines), merge (disjoint counts, answers from both sides, agreement with ask, IDF rebuilt over the merged corpus, exact duplicates skipped, conflict keeps first, meta merged, text/--json CLI, missing index, existing output refused without --force), diff (identical indexes, only-in-each-side, changed-doc chunk math incl. added/removed/changed ids, empty indexes, text/--json CLI, missing index, diff predicts merge conflicts), serve (browser answer agrees with the CLI, miss shape, page has the ask form and no external assets, GET / serves the page, /health schema, POST /ask round-trip incl. miss, empty-question and bad-JSON 400s, unknown-route 404, missing index message; multi-index: folder load skips junk, page has the picker, /health lists indexes, /ask routes by name, wrong-index miss, unknown/no-index 400s, payload names its index, --index-dir empty/missing/conflict messages; serve budget: browser answer with a budget agrees with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, /health reports the budget, page renders the context line, bad budget exits 1), and a full end-to-end run over the sample docs.
 
 ## 📁 Project structure
 
@@ -795,10 +866,10 @@ tinyrag/
 │   ├── evidence.py     # evidence rows behind an answer (--sources/--json)
 │   ├── refresh.py      # incremental re-index (added/updated/removed/unchanged)
 │   ├── stats.py        # index stats (docs/chunks/vocab/top terms)
-│   ├── check.py        # regression check (saved question set, --record/--fail-on-change)
+│   ├── check.py        # regression check (saved question set, --record/--fail-on-change, --max-context)
 │   ├── search.py       # search the index (matching chunks, -k/--json)
 │   ├── ask_batch.py    # answer a whole question set (text/--json/-o Markdown, per-question --max-context)
-│   ├── compare.py      # compare two indexes on one question set (text/--json/-o Markdown)
+│   ├── compare.py      # compare two indexes on one question set (text/--json/-o Markdown, --max-context)
 │   ├── merge.py        # merge two indexes into one (dedupe + conflict rules, --json/--force)
 │   ├── diff.py         # diff two indexes' contents (only/identical/changed docs, --json)
 │   ├── serve.py        # local web UI (localhost-only, GET / + /health, POST /ask, same ask pipeline as the CLI; --index-dir serves many indexes with a picker; --max-context applies the context budget in the browser)
