@@ -73,7 +73,11 @@ def cmd_stats(index_path: str = DEFAULT_INDEX, as_json: bool = False) -> None:
 
 def cmd_check(questions_path: str, index_path: str = DEFAULT_INDEX,
               as_json: bool = False, record: bool = False,
-              fail_on_change: bool = False) -> None:
+              fail_on_change: bool = False,
+              max_context: int | None = None) -> None:
+    if max_context is not None and max_context < 1:
+        print("max-context must be at least 1")
+        sys.exit(1)
     if not os.path.exists(questions_path):
         print(f"no such file: {questions_path}")
         sys.exit(1)
@@ -87,15 +91,18 @@ def cmd_check(questions_path: str, index_path: str = DEFAULT_INDEX,
         return
     index = load_index(index_path)
     if record:
-        recorded = record_expectations(index, questions)
+        recorded = record_expectations(index, questions,
+                                       max_context=max_context)
         save_questions(questions_path, recorded)
         n = sum(1 for q in recorded if q["expect"] is not None)
-        print(f"recorded {n} expectation(s) in {questions_path}")
+        note = (f" (budget {max_context} chars/question)"
+                if max_context is not None else "")
+        print(f"recorded {n} expectation(s) in {questions_path}{note}")
         for q in recorded:
             expect = q["expect"] if q["expect"] is not None else "no answer"
             print(f"  {q['question']} → {expect}")
         return
-    payload = check_payload(index, questions)
+    payload = check_payload(index, questions, max_context=max_context)
     if as_json:
         print(json.dumps(payload, indent=2))
     else:
@@ -139,7 +146,11 @@ def cmd_ask_batch(questions_path: str, index_path: str = DEFAULT_INDEX,
 
 def cmd_compare(index_a_path: str, index_b_path: str, questions_path: str,
                 k: int = 3, out_path: str | None = None,
-                as_json: bool = False) -> None:
+                as_json: bool = False,
+                max_context: int | None = None) -> None:
+    if max_context is not None and max_context < 1:
+        print("max-context must be at least 1")
+        sys.exit(1)
     if not os.path.exists(questions_path):
         print(f"no such file: {questions_path}")
         sys.exit(1)
@@ -154,7 +165,8 @@ def cmd_compare(index_a_path: str, index_b_path: str, questions_path: str,
                   "`tinyrag index <folder>` first")
             return
     payload = compare_payload(load_index(index_a_path),
-                              load_index(index_b_path), questions, k=k)
+                              load_index(index_b_path), questions, k=k,
+                              max_context=max_context)
     if as_json:
         print(json.dumps(payload, indent=2))
         return
@@ -377,6 +389,10 @@ def main(argv: list[str] | None = None) -> None:
                     help="write the comparison as a Markdown report")
     pc.add_argument("--json", action="store_true",
                     help="print the comparison as JSON")
+    pc.add_argument("--max-context", type=int, default=None,
+                    help="cap the context each answer is drawn from, in "
+                    "characters — same budget as ask --max-context; "
+                    "both sides answer from the same budget")
 
     pc = sub.add_parser("merge", help="combine two indexes into one "
                         "searchable index")
@@ -422,6 +438,11 @@ def main(argv: list[str] | None = None) -> None:
                     "expectation for each question")
     pc.add_argument("--fail-on-change", action="store_true",
                     help="exit 1 if any answer changed (for CI)")
+    pc.add_argument("--max-context", type=int, default=None,
+                    help="cap the context each answer is drawn from, in "
+                    "characters — same budget as ask --max-context; "
+                    "record and check under the same budget production "
+                    "uses")
 
     args = p.parse_args(argv)
     if args.cmd == "index":
@@ -437,13 +458,13 @@ def main(argv: list[str] | None = None) -> None:
         cmd_stats(args.index, args.json)
     elif args.cmd == "check":
         cmd_check(args.questions, args.index, args.json, args.record,
-                  args.fail_on_change)
+                  args.fail_on_change, args.max_context)
     elif args.cmd == "ask-batch":
         cmd_ask_batch(args.questions, args.index, args.k, args.o,
                       args.json, args.max_context)
     elif args.cmd == "compare":
         cmd_compare(args.index_a, args.index_b, args.questions, args.k,
-                    args.o, args.json)
+                    args.o, args.json, args.max_context)
     elif args.cmd == "merge":
         cmd_merge(args.index_a, args.index_b, args.o, args.json,
                   args.force)
