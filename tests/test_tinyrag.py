@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -16,7 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from tinyrag import (__version__, answerer, ask_batch, check, chunker,
                      compare, context, diff, evidence, merge, retriever,
-                     search, serve, stats, store, vectorizer)
+                     search, serve, skills, stats, store, vectorizer)
 from tinyrag.cli import main
 
 
@@ -225,7 +226,7 @@ class TestAskSources(unittest.TestCase):
         self.assertIn("couldn't find anything", out)
 
     def test_version_is_1_15_0(self):
-        self.assertEqual(__version__, "1.15.0")
+        self.assertEqual(__version__, "1.16.0")
 
 
 class TestContext(unittest.TestCase):
@@ -2041,7 +2042,7 @@ class TestServe(unittest.TestCase):
             "ok": True,
             "indexes": [{"name": "index", "docs": 3, "chunks": 3}],
             "max_context": None,
-            "version": "1.15.0"})
+            "version": "1.16.0"})
 
     def test_post_ask_round_trip(self):
         status, payload = self._post(
@@ -2177,7 +2178,7 @@ class TestServeMulti(unittest.TestCase):
             "indexes": [{"name": "course", "docs": 3, "chunks": 3},
                         {"name": "plants", "docs": 1, "chunks": 1}],
             "max_context": None,
-            "version": "1.15.0"})
+            "version": "1.16.0"})
 
     def test_ask_routes_to_named_index(self):
         status, payload = self._post(
@@ -2351,7 +2352,7 @@ class TestServeBudget(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertEqual(payload["max_context"], 200)
-        self.assertEqual(payload["version"], "1.15.0")
+        self.assertEqual(payload["version"], "1.16.0")
 
     def test_post_ask_carries_context(self):
         status, payload = self._post(
@@ -2375,6 +2376,91 @@ class TestServeBudget(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main(["serve", "--index", self.idx, "--max-context", "0"])
         self.assertIn("max-context must be at least 1", buf.getvalue())
+
+
+class TestSkill(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_frontmatter(self):
+        text = skills.render_skill()
+        self.assertTrue(text.startswith("---\nname: tinyrag\n"))
+        self.assertIn("description: Answer questions over your own "
+                      "documents", text)
+        self.assertTrue(text.split("---")[1].strip().startswith("name:"))
+
+    def test_workflow_sections(self):
+        text = skills.render_skill()
+        for section in ("## The RAG loop", "## The rules", "## Commands",
+                        "## Worked example (real output)", "## Quickstart"):
+            self.assertIn(section, text)
+        for cmd in ("index", "ask", "check", "compare", "serve",
+                    "refresh", "ask-batch"):
+            self.assertIn(f"`tinyrag {cmd}`", text)
+
+    def test_commands_match_cli_parser(self):
+        # The skill's command table must name exactly the subcommands
+        # the real CLI parser knows — nothing missing, nothing invented.
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        match = re.search(r"\{([^}]+)\}", buf.getvalue())
+        self.assertIsNotNone(match, "no subcommand list in --help")
+        parsed = {c.strip() for c in match.group(1).split(",")}
+        listed = {name for name, _ in skills.COMMANDS}
+        self.assertEqual(listed, parsed)
+
+    def test_example_is_real_output(self):
+        # Re-run the exact pipeline the skill renders and demand the
+        # section quote it word for word.
+        index = skills._sample_index()
+        plain = ask_batch.ask_one(index, skills.EXAMPLE_QUESTION)
+        budgeted = ask_batch.ask_one(index, skills.EXAMPLE_QUESTION,
+                                     max_context=skills.EXAMPLE_BUDGET)
+        text = skills.render_skill()
+        self.assertIn(f'Q: "{skills.EXAMPLE_QUESTION}"', text)
+        self.assertIn(f"A: {plain['answer']}", text)
+        self.assertIn(f"Source: {plain['doc']} (chunk "
+                      f"{plain['chunk_id']}, confidence "
+                      f"{plain['confidence']})", text)
+        self.assertIn(f"A: {budgeted['answer']}", text)
+        fit = budgeted["context"]
+        self.assertIn(f"Context: {fit['chars_in']} / {fit['budget']} chars "
+                      f"({fit['kept']} kept, {fit['trimmed']} trimmed, "
+                      f"{fit['dropped']} dropped)", text)
+        self.assertTrue(plain["answered"])
+        self.assertTrue(budgeted["answered"])
+
+    def test_write_layout(self):
+        path = skills.write_skill(self.tmp)
+        self.assertEqual(path, os.path.join(self.tmp, "tinyrag",
+                                            "SKILL.md"))
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), skills.render_skill())
+
+    def test_cli_prints_skill(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill"])
+        out = buf.getvalue()
+        self.assertIn("name: tinyrag", out)
+        self.assertIn("## The RAG loop", out)
+        self.assertIn("## Worked example (real output)", out)
+
+    def test_cli_out_writes_file(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill", "--out", self.tmp])
+        out = buf.getvalue()
+        path = os.path.join(self.tmp, "tinyrag", "SKILL.md")
+        self.assertIn(f"wrote {path}", out)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), skills.render_skill())
 
 
 if __name__ == "__main__":
