@@ -23,11 +23,20 @@ from .refresh import format_refresh, refresh_index, scan_folder
 from .retriever import retrieve
 from .search import format_search, search_payload
 from .serve import DEFAULT_PORT, serve
+from .skills import render_skill, write_skill
 from .stats import format_stats, stats_payload
 from .store import build_index, load_index, save_index
 from .vectorizer import build_idf, tokenize, vectorize
 
 DEFAULT_INDEX = os.path.join(".tinyrag", "index.json")
+
+
+def cmd_skill(out_path: str | None = None) -> None:
+    if out_path:
+        path = write_skill(out_path)
+        print(f"wrote {path}")
+        return
+    print(render_skill())
 
 
 def cmd_index(folder: str, index_path: str = DEFAULT_INDEX) -> None:
@@ -427,6 +436,11 @@ def main(argv: list[str] | None = None) -> None:
                     "characters — same budget as ask --max-context; "
                     "the page shows what was kept, trimmed, and dropped")
 
+    pc = sub.add_parser("skill", help="export this workflow as an "
+                        "installable agent skill (SKILL.md)")
+    pc.add_argument("--out", default=None, metavar="DIR",
+                    help="write DIR/tinyrag/SKILL.md instead of printing")
+
     pc = sub.add_parser("check", help="re-answer a saved question set, "
                         "flag answers that moved")
     pc.add_argument("questions", help="JSON question-set file")
@@ -473,6 +487,8 @@ def main(argv: list[str] | None = None) -> None:
                   args.max_context)
     elif args.cmd == "diff":
         cmd_diff(args.index_a, args.index_b, args.json)
+    elif args.cmd == "skill":
+        cmd_skill(args.out)
 
 
 if __name__ == "__main__":
