@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-191%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-199%20passing-brightgreen?style=flat-square)
 ![Deps](https://img.shields.io/badge/dependencies-zero-blue?style=flat-square)
 [![Live demo](https://img.shields.io/badge/demo-live%20showcase-0D9488?style=flat-square)](https://realhassanabbasi.github.io/tinyrag/)
 
@@ -27,7 +27,7 @@ TinyRAG is a minimal Retrieval-Augmented Generation pipeline built **from scratc
 - **Compare two indexes** — `compare` answers the same question set on an old index and a new one and reports what changed: same, changed text, moved to another document, newly answered, lost, or still unanswered; `-o` writes the comparison as a Markdown report, `--json` prints it for scripts; `--max-context N` answers both sides from the same budget, with a context line under each side
 - **Merge two indexes** — `merge` combines two indexes into one searchable index (notes + docs, v1 + v2) with IDF rebuilt over the merged corpus; exact duplicates are kept once, same-doc conflicts keep the first index's version and name the doc in the report, never silently dropped; `-o` sets the output file (default `merged.json`), `--force` overwrites it
 - **Diff two indexes** — `diff` shows what content changed between two index files, doc by doc: only in A, only in B, identical, or changed (chunk counts plus added/removed/rewritten chunk ids); `--json` prints it for scripts — run it before a merge, since a changed doc is exactly the doc `merge` resolves first-wins
-- **Ask in the browser** — `serve` starts a tiny local web UI on localhost (stdlib only, no files served from disk): type a question, get the same quoted answer the CLI gives, with its citation and evidence list; `GET /health` reports the loaded index, `POST /ask` answers JSON for scripts; `serve --index-dir DIR` serves every index in a folder with a picker in the page; `serve --max-context N` caps the context each browser answer is drawn from, the same budget `ask` uses
+- **Ask in the browser** — `serve` starts a tiny local web UI on localhost (stdlib only, no files served from disk): type a question, get the same quoted answer the CLI gives, with its citation and evidence list; `GET /health` reports the loaded index, `POST /ask` answers JSON for scripts; `serve --index-dir DIR` serves every index in a folder with a picker in the page; `serve --max-context N` caps the context each browser answer is drawn from, the same budget `ask` uses — and the page has a budget box, so one question can use a tighter budget than the next, capped at the server's budget
 - **Agent skill export** — `tinyrag skill` prints the whole workflow (index → ask with citations → budget the context → guard with check/compare → serve) as an installable `SKILL.md` for Claude Code, Codex, and Cursor; `skill --out DIR` writes `DIR/tinyrag/SKILL.md`, the layout agent CLIs expect. The worked example in the skill is produced by a real ask over the bundled sample docs at render time, never a mockup, and the test suite checks the skill's command table against the real CLI parser
 - **IDF-weighted sentence picking** — rare terms (backpropagation) outrank common ones
 
@@ -181,7 +181,11 @@ The same budget works in the browser — `serve --max-context N` answers
 every question from the fitted context, shows the context line under each
 answer on the page, and `/ask` carries the same `context` object scripts
 get from `ask --json`. A budget too small for any sentence is the same
-honest miss in the browser, with the context line showing 0 kept.
+honest miss in the browser, with the context line showing 0 kept. The
+page also has a budget box above the question field — type a number and
+that question answers from at most that many characters, capped at the
+server's budget; scripts send the same number as `max_context` in the
+`/ask` body.
 
 It works the same way for a whole question set — `ask-batch
 --max-context N` gives every question its own budget of N characters,
@@ -702,7 +706,7 @@ curl http://127.0.0.1:8000/health
 ```
 
 ```json
-{"ok": true, "indexes": [{"name": "index", "docs": 3, "chunks": 3}], "max_context": null, "version": "1.16.0"}
+{"ok": true, "indexes": [{"name": "index", "docs": 3, "chunks": 3}], "max_context": null, "version": "1.17.0"}
 ```
 
 ```bash
@@ -782,7 +786,7 @@ curl http://127.0.0.1:8000/health
 ```
 
 ```json
-{"ok": true, "indexes": [{"name": "course", "docs": 3, "chunks": 3}, {"name": "plants", "docs": 1, "chunks": 1}], "max_context": null, "version": "1.16.0"}
+{"ok": true, "indexes": [{"name": "course", "docs": 3, "chunks": 3}, {"name": "plants", "docs": 1, "chunks": 1}], "max_context": null, "version": "1.17.0"}
 ```
 
 ```bash
@@ -806,6 +810,30 @@ documents:
 An unknown name gets the same treatment (`"unknown index 'nope'"` with
 the list of real names). All output above is real, captured from the
 installed package.
+
+The picker page has a budget box above the question field, so one
+question can use a tighter budget than the next without restarting the
+server. It sends the number with the question as `max_context` —
+scripts can do the same. With the server running at `--max-context
+200`, asking with 150 in the box answers from 150 chars of context:
+
+```bash
+curl -X POST http://127.0.0.1:8000/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question": "what is backpropagation", "index": "course", "max_context": 150}'
+```
+
+```json
+{"question": "what is backpropagation", "answer": "Training uses backpropagation: the network compares its prediction to the true answer, computes the error, and updates weights using gradient descent.", "doc": "neural-networks.txt", "chunk_id": 0, "confidence": 0.09, "sources": [{"rank": 1, "doc": "neural-networks.txt", "chunk_id": 0, "score": 0.09, "excerpt": "Training uses backpropagation: the network compares its prediction to the true answer, computes the error, and updates weights using gradient descent."}], "context": {"budget": 150, "chars_in": 150, "chars_out": 825, "kept": 1, "trimmed": 1, "dropped": 0, "truncated": true, "chunks": [{"doc": "neural-networks.txt", "chunk_id": 0, "score": 0.09, "trimmed": true, "chars": 150, "text": "Training uses backpropagation: the network compares its prediction to the true answer, computes the error, and updates weights using gradient descent."}]}, "index": "course"}
+```
+
+The server budget is the ceiling: asking with 500 in the box is capped
+at 200, and the `context` object reports the budget actually used
+(`"budget": 200, "chars_in": 150, "kept": 1, "trimmed": 1`), so a
+capped answer never hides it. A bad budget — 0, a negative, a string,
+a fraction — gets a 400 with `max_context must be a positive integer`.
+When the server runs without a budget the box starts empty; with one,
+it starts pre-filled with the server's budget.
 
 ## 🤖 Agent skill export
 
@@ -892,7 +920,7 @@ output above is real, captured from the installed package.
 ## 🧪 Tests
 
 ```bash
-python -m unittest discover -s tests   # 191 tests, all passing
+python -m unittest discover -s tests   # 199 tests, all passing
 ```
 
 Covers: chunking boundaries and overlap, TF-IDF normalization and IDF weighting, cosine sanity, retrieval ranking, IDF-weighted answer picking, honest-miss behavior, index save/load roundtrip, context budget (whole-chunk fit, best-first trim in original order, no-term sentences dropped, chunk dropped when nothing fits, zero-score chunks ignored, budget validation, payload schema, format output, `ask --max-context`/`--show-context`/--json CLI incl. tiny-budget honest miss and huge-budget no-op), evidence rows (shape, zero-score drop, excerpt truncation, --sources/--json CLI, miss shows no evidence), refresh (no-change no-op, edited/added/deleted files, legacy-index rebuild, missing index/folder, --json report), stats (aggregates, per-doc rows, top terms by chunk count, empty index, largest doc, text/--json CLI, missing index), check (record fills expectations, steady on no change, changed after edit+refresh incl. honest miss, unrecorded never a failure, malformed JSON refused, text/--json CLI, --fail-on-change exit codes, missing file exits 1; check budget: rows agree with `ask --max-context` incl. the context object, tiny-budget change flagged honestly, record under a budget guards budgeted answers, bad budget raises/exits 1, text/--json/--record name the budget), search (known-term match, best-first across docs, no-overlap empty result, -k cap, agreement with ask evidence, text/--json CLI, no-match message, missing index), ask-batch (known-question answer, honest miss, counts math, agreement with ask, Markdown report, text/--json CLI, -o writes file, missing/malformed file exit 1; batch budget: rows agree with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, bad budget raises/exits 1, text/Markdown/--json carry the context line), compare (changed/same/moved/new-answer/lost-answer/still-missed, counts math, agreement with ask on both sides, Markdown report, text/--json CLI, -o writes file, missing index/file, malformed file exit 1; compare budget: rows agree with `ask --max-context` on both sides incl. both context objects, tiny-budget status flip to still-missed, bad budget raises/exits 1, text/Markdown/--json carry the context lines), merge (disjoint counts, answers from both sides, agreement with ask, IDF rebuilt over the merged corpus, exact duplicates skipped, conflict keeps first, meta merged, text/--json CLI, missing index, existing output refused without --force), diff (identical indexes, only-in-each-side, changed-doc chunk math incl. added/removed/changed ids, empty indexes, text/--json CLI, missing index, diff predicts merge conflicts), serve (browser answer agrees with the CLI, miss shape, page has the ask form and no external assets, GET / serves the page, /health schema, POST /ask round-trip incl. miss, empty-question and bad-JSON 400s, unknown-route 404, missing index message; multi-index: folder load skips junk, page has the picker, /health lists indexes, /ask routes by name, wrong-index miss, unknown/no-index 400s, payload names its index, --index-dir empty/missing/conflict messages; serve budget: browser answer with a budget agrees with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, /health reports the budget, page renders the context line, bad budget exits 1), skill export (frontmatter, workflow/rules/commands/example sections, command table matches the real CLI parser exactly, worked example quotes a real ask incl. the budgeted context line, `skill --out` writes `DIR/tinyrag/SKILL.md`, CLI print), and a full end-to-end run over the sample docs.
@@ -918,7 +946,7 @@ tinyrag/
 │   ├── compare.py      # compare two indexes on one question set (text/--json/-o Markdown, --max-context)
 │   ├── merge.py        # merge two indexes into one (dedupe + conflict rules, --json/--force)
 │   ├── diff.py         # diff two indexes' contents (only/identical/changed docs, --json)
-│   ├── serve.py        # local web UI (localhost-only, GET / + /health, POST /ask, same ask pipeline as the CLI; --index-dir serves many indexes with a picker; --max-context applies the context budget in the browser)
+│   ├── serve.py        # local web UI (localhost-only, GET / + /health, POST /ask, same ask pipeline as the CLI; --index-dir serves many indexes with a picker; --max-context applies the context budget in the browser; the page has a per-question budget box, capped at the server budget)
 │   ├── store.py        # index save/load (JSON)
 │   └── data/sample_docs/  # 3 demo documents
 ├── tests/test_tinyrag.py
