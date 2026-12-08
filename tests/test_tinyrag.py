@@ -226,7 +226,7 @@ class TestAskSources(unittest.TestCase):
         self.assertIn("couldn't find anything", out)
 
     def test_version_is_1_15_0(self):
-        self.assertEqual(__version__, "1.16.0")
+        self.assertEqual(__version__, "1.17.0")
 
 
 class TestContext(unittest.TestCase):
@@ -2042,7 +2042,7 @@ class TestServe(unittest.TestCase):
             "ok": True,
             "indexes": [{"name": "index", "docs": 3, "chunks": 3}],
             "max_context": None,
-            "version": "1.16.0"})
+            "version": "1.17.0"})
 
     def test_post_ask_round_trip(self):
         status, payload = self._post(
@@ -2178,7 +2178,7 @@ class TestServeMulti(unittest.TestCase):
             "indexes": [{"name": "course", "docs": 3, "chunks": 3},
                         {"name": "plants", "docs": 1, "chunks": 1}],
             "max_context": None,
-            "version": "1.16.0"})
+            "version": "1.17.0"})
 
     def test_ask_routes_to_named_index(self):
         status, payload = self._post(
@@ -2352,7 +2352,7 @@ class TestServeBudget(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertEqual(payload["max_context"], 200)
-        self.assertEqual(payload["version"], "1.16.0")
+        self.assertEqual(payload["version"], "1.17.0")
 
     def test_post_ask_carries_context(self):
         status, payload = self._post(
@@ -2376,6 +2376,171 @@ class TestServeBudget(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main(["serve", "--index", self.idx, "--max-context", "0"])
         self.assertIn("max-context must be at least 1", buf.getvalue())
+
+
+class TestPickerBudget(unittest.TestCase):
+    """The serve page's per-question budget box.
+
+    One server with a 200-char budget serves two indexes (course +
+    plants, the picker page); a second server with no budget serves
+    the same course index alone. Same harness as TestServeMulti.
+    """
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.idx_dir = os.path.join(self.tmp, "indexes")
+        os.makedirs(self.idx_dir)
+        base = os.path.join(os.path.dirname(__file__), "..", "tinyrag",
+                            "data", "sample_docs")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["index", base, "--out",
+                  os.path.join(self.idx_dir, "course.json")])
+        plants_docs = os.path.join(self.tmp, "plants_docs")
+        os.makedirs(plants_docs)
+        with open(os.path.join(plants_docs, "plants.txt"),
+                  "w", encoding="utf-8") as f:
+            f.write("Photosynthesis\n\nPhotosynthesis is the process by "
+                    "which green plants convert sunlight, water and carbon "
+                    "dioxide into oxygen and glucose. Chlorophyll in the "
+                    "leaves captures light energy.")
+        with contextlib.redirect_stdout(buf):
+            main(["index", plants_docs, "--out",
+                  os.path.join(self.idx_dir, "plants.json")])
+        self.indexes, _ = serve.load_indexes(self.idx_dir)
+        self.course = self.indexes["course"]
+        # Picker server: two indexes, 200-char server budget.
+        self.server = serve.make_server(self.indexes, 0, max_context=200)
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       daemon=True)
+        self.thread.start()
+        host, port = self.server.server_address
+        self.base_url = f"http://{host}:{port}"
+        # Plain server: one index, no budget at all.
+        self.plain = serve.make_server(self.course, 0)
+        self.plain_thread = threading.Thread(
+            target=self.plain.serve_forever, daemon=True)
+        self.plain_thread.start()
+        host, port = self.plain.server_address
+        self.plain_url = f"http://{host}:{port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.plain.shutdown()
+        self.plain.server_close()
+        shutil.rmtree(self.tmp)
+
+    def _get(self, url, path):
+        try:
+            with urllib.request.urlopen(url + path) as res:
+                return res.status, res.read().decode("utf-8"), \
+                    res.headers.get_content_type()
+        except urllib.error.HTTPError as exc:
+            return exc.code, exc.read().decode("utf-8"), \
+                exc.headers.get_content_type()
+
+    def _post(self, url, path, raw):
+        req = urllib.request.Request(
+            url + path, data=raw.encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req) as res:
+                return res.status, json.loads(res.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    def test_picker_page_has_budget_input_prefilled(self):
+        status, body, ctype = self._get(self.base_url, "/")
+        self.assertEqual(status, 200)
+        self.assertEqual(ctype, "text/html")
+        self.assertIn("<select", body)  # the picker is still there
+        self.assertIn('id="budget"', body)
+        self.assertIn('value="200"', body)
+        self.assertIn("Server budget: 200 chars", body)
+        self.assertIn("capped at 200", body)
+
+    def test_plain_page_budget_input_empty(self):
+        status, body, ctype = self._get(self.plain_url, "/")
+        self.assertEqual(status, 200)
+        self.assertIn('id="budget"', body)
+        self.assertNotIn('value="200"', body)
+        self.assertIn("Leave empty for no budget.", body)
+
+    def test_render_page_budget_variants(self):
+        budgeted = serve.render_page(3, 3, max_context=200)
+        self.assertIn('id="budget"', budgeted)
+        self.assertIn('value="200"', budgeted)
+        self.assertIn("Server budget: 200 chars", budgeted)
+        plain = serve.render_page(3, 3)
+        self.assertIn('id="budget"', plain)
+        self.assertNotIn('value="', plain)
+        self.assertIn("Leave empty for no budget.", plain)
+        multi = serve.render_page(3, 3, indexes=[("course", 3, 3),
+                                                 ("plants", 1, 1)],
+                                  max_context=200)
+        self.assertIn("<select", multi)
+        self.assertIn('value="200"', multi)
+
+    def test_post_ask_per_question_budget(self):
+        # The browser answer with a per-question budget must equal the
+        # terminal answer with the same budget — same pipeline.
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["ask", "what is backpropagation", "--index",
+                  os.path.join(self.idx_dir, "course.json"),
+                  "--max-context", "100", "--json"])
+        cli = json.loads(buf.getvalue())
+        status, payload = self._post(
+            self.plain_url, "/ask",
+            json.dumps({"question": "what is backpropagation",
+                        "max_context": 100}))
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["answer"], cli["answer"])
+        self.assertEqual(payload["doc"], cli["doc"])
+        self.assertEqual(payload["confidence"], cli["confidence"])
+        self.assertEqual(payload["context"], cli["context"])
+        self.assertEqual(payload["context"]["budget"], 100)
+
+    def test_post_ask_budget_capped_at_server_budget(self):
+        status, payload = self._post(
+            self.base_url, "/ask",
+            json.dumps({"question": "what is backpropagation",
+                        "index": "course", "max_context": 500}))
+        self.assertEqual(status, 200)
+        # Asked for 500, server budget is 200 — the answer reports 200.
+        self.assertEqual(payload["context"]["budget"], 200)
+        self.assertLessEqual(payload["context"]["chars_in"], 200)
+
+    def test_post_ask_no_budget_key_keeps_server_budget(self):
+        status, payload = self._post(
+            self.base_url, "/ask",
+            json.dumps({"question": "what is backpropagation",
+                        "index": "course"}))
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["context"]["budget"], 200)
+
+    def test_post_ask_picker_index_plus_budget(self):
+        status, payload = self._post(
+            self.base_url, "/ask",
+            json.dumps({"question": "what is photosynthesis",
+                        "index": "plants", "max_context": 150}))
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["doc"], "plants.txt")
+        self.assertEqual(payload["index"], "plants")
+        self.assertEqual(payload["context"]["budget"], 150)
+        self.assertEqual(payload["context"]["kept"], 1)
+        self.assertEqual(payload["context"]["trimmed"], 1)
+        self.assertIn("photosynthesis", payload["answer"].lower())
+
+    def test_post_ask_bad_budget_400(self):
+        for bad in (0, -1, "abc", 1.5, True):
+            status, payload = self._post(
+                self.base_url, "/ask",
+                json.dumps({"question": "what is backpropagation",
+                            "index": "course", "max_context": bad}))
+            self.assertEqual(status, 400, f"max_context={bad!r}")
+            self.assertIn("error", payload)
+            self.assertIn("max_context", payload["error"])
 
 
 class TestSkill(unittest.TestCase):
