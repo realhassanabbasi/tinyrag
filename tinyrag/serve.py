@@ -11,6 +11,13 @@ and nothing exposed to the network.
 one file: the page gets a picker, each question is answered from the
 index you picked, and /health lists them all. Files in the folder that
 are not valid indexes are skipped and named, never fatal.
+
+The page has a context-budget box: type a number and that question is
+answered from at most that many characters of context — the same fit
+`ask --max-context` applies, with the context line under the answer.
+A budget passed to `serve --max-context` is the ceiling: a per-question
+budget above it is capped at the server's, and the answer's context
+line always reports the budget that was actually used.
 """
 
 from __future__ import annotations
@@ -104,14 +111,21 @@ def load_indexes(index_dir: str) -> tuple[dict[str, dict], list[str]]:
 
 
 def render_page(docs: int, chunks: int,
-                indexes: list[tuple[str, int, int]] | None = None) -> str:
+                indexes: list[tuple[str, int, int]] | None = None,
+                max_context: int | None = None) -> str:
     """The whole UI: one self-contained page, no external assets.
 
     Dark, teal accent, one question box. The counts are baked in at
     render time from the loaded index — the page never guesses.
     With more than one index, `indexes` is the (name, docs, chunks)
     list and the page gets a picker; switching it updates the counts
-    and sends the chosen index with every question.
+    and sends the chosen index with every question. The page always
+    has a context-budget box: a number typed there is sent with the
+    question as `max_context`, so one question can use a tighter
+    budget than the next. When the server runs with a budget it is
+    pre-filled and is the ceiling — a per-question budget above it is
+    capped at the server's, and the answer's context line reports the
+    budget actually used.
     """
     picker = ""
     index_map: dict[str, list[int]] = {}
@@ -122,6 +136,18 @@ def render_page(docs: int, chunks: int,
         picker = ('<label for="idx">Index</label>'
                   f'<select id="idx">{options}</select>')
         index_map = {name: [d, c] for name, d, c in indexes}
+    if max_context is not None:
+        budget_value = f' value="{max_context}"'
+        budget_hint = (f"Server budget: {max_context} chars — a "
+                       "per-question budget above it is capped at "
+                       f"{max_context}.")
+    else:
+        budget_value = ""
+        budget_hint = "Leave empty for no budget."
+    budget = (f'<label for="budget">Context budget (chars)</label>'
+              f'<input id="budget" type="number" min="1"'
+              f' placeholder="No limit"{budget_value}>'
+              f'<p class="budget-hint">{budget_hint}</p>')
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -143,6 +169,11 @@ def render_page(docs: int, chunks: int,
            border-radius: 8px; border: 1px solid #374151;
            background: #1f2937; color: #fff; margin-bottom: 16px; }}
   select:focus {{ outline: 2px solid #0d9488; border-color: #0d9488; }}
+  #budget {{ width: 100%; padding: 12px 14px; font-size: 16px;
+            border-radius: 8px; border: 1px solid #374151;
+            background: #1f2937; color: #fff; margin-bottom: 4px; }}
+  #budget:focus {{ outline: 2px solid #0d9488; border-color: #0d9488; }}
+  p.budget-hint {{ color: #6b7280; font-size: 13px; margin: 0 0 16px; }}
   form {{ display: flex; gap: 8px; }}
   input {{ flex: 1; padding: 12px 14px; font-size: 16px; border-radius: 8px;
           border: 1px solid #374151; background: #1f2937; color: #fff; }}
@@ -175,6 +206,7 @@ def render_page(docs: int, chunks: int,
   <p class="sub">Ask questions over your own documents — <span id="counts">{docs} documents,
   {chunks} chunks indexed</span>. Answers are quoted from your docs, never made up.</p>
   {picker}
+  {budget}
   <form id="ask-form">
     <input id="q" type="text" placeholder="What is backpropagation?"
            autocomplete="off" autofocus>
@@ -204,6 +236,10 @@ form.addEventListener("submit", async (e) => {{
   box.innerHTML = '<p class="text">Thinking…</p>';
   const body = {{ question }};
   if (picker) body.index = picker.value;
+  const budgetBox = document.getElementById("budget");
+  if (budgetBox && budgetBox.value) {{
+    body.max_context = parseInt(budgetBox.value, 10);
+  }}
   const res = await fetch("/ask", {{
     method: "POST",
     headers: {{ "Content-Type": "application/json" }},
@@ -254,10 +290,15 @@ def make_handler(indexes: dict | dict[str, dict], k: int = 3,
     GET / shows the picker, GET /health lists every index, and
     POST /ask takes an optional "index" name — required when there
     is more than one, so a question can never silently land on the
-    wrong documents. Anything else is a 404 — no file is ever read
-    from disk for a request. With `max_context` every answer is
-    drawn only from the fitted context, and /health reports the
-    budget so a script can see it.
+    wrong documents. POST /ask also takes an optional "max_context":
+    the per-question budget from the page's budget box. It must be a
+    positive integer; anything else is a 400. The server budget is
+    the ceiling — a per-question budget above it is capped at the
+    server's — and the payload's `context` reports the budget that
+    was actually used, so a capped answer never hides it. Anything
+    else is a 404 — no file is ever read from disk for a request.
+    With `max_context` every answer is drawn only from the fitted
+    context, and /health reports the budget so a script can see it.
     """
     if max_context is not None and max_context < 1:
         raise ValueError("max-context must be at least 1")
@@ -295,7 +336,8 @@ def make_handler(indexes: dict | dict[str, dict], k: int = 3,
                 first = stats[names[0]]
                 self._send_html(render_page(
                     first[0], first[1],
-                    indexes=[(n, *stats[n]) for n in names]))
+                    indexes=[(n, *stats[n]) for n in names],
+                    max_context=max_context))
             elif self.path == "/health":
                 self._send_json({
                     "ok": True,
@@ -339,9 +381,24 @@ def make_handler(indexes: dict | dict[str, dict], k: int = 3,
                     {"error": f"unknown index {name!r}", "indexes": names},
                     status=400)
                 return
+            req_budget = body.get("max_context") \
+                if isinstance(body, dict) else None
+            if req_budget is None:
+                effective = max_context
+            else:
+                if isinstance(req_budget, bool) \
+                        or not isinstance(req_budget, int) \
+                        or req_budget < 1:
+                    self._send_json(
+                        {"error": "max_context must be a positive "
+                                  "integer"},
+                        status=400)
+                    return
+                effective = req_budget if max_context is None \
+                    else min(req_budget, max_context)
             self._send_json(ask_payload(indexes[name], question, k=k,
                                         name=name,
-                                        max_context=max_context))
+                                        max_context=effective))
 
     return Handler
 
