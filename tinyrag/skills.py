@@ -6,14 +6,24 @@ invented, nothing hardcoded twice.
 
 The worked example is produced by a real ask over the bundled sample
 docs at render time, so the skill always shows genuine output, never a
-mockup. The command table is checked against the real CLI parser by
+mockup. It ends with a real serve round-trip: the skill starts the
+actual web server on a free localhost port, asks the same question
+through `POST /ask` with the page's budget box set, and quotes the
+real HTTP response — including a second ask above the server budget
+that proves the cap, because the reported budget is the server's.
+The command table is checked against the real CLI parser by
 the test suite: every subcommand the parser knows must appear here.
 """
 
+import json
 import os
+import threading
+import urllib.error
+import urllib.request
 
 from .ask_batch import ask_one
 from .chunker import chunk_folder
+from .serve import make_server
 from .store import build_index
 from .vectorizer import build_idf, tokenize, vectorize
 
@@ -23,6 +33,51 @@ SKILL_NAME = "tinyrag"
 # time, through the exact pipeline `ask` runs.
 EXAMPLE_QUESTION = "What is Retrieval-Augmented Generation?"
 EXAMPLE_BUDGET = 200
+# The serve round-trip asks with a budget above the server's, so the
+# example proves the cap: the server budget wins.
+EXAMPLE_OVER_BUDGET = 500
+
+
+def _serve_roundtrip(index, question, server_budget,
+                     per_question_budget):
+    """One real question through the real web server.
+
+    Starts the actual `serve` handler on a free localhost port with
+    `server_budget`, POSTs the question with `per_question_budget`
+    in the budget box, and returns the parsed `POST /ask` response —
+    the same JSON a browser gets. A non-200 response raises
+    ValueError with the server's own error message, and any transport
+    failure propagates: the skill never falls back to invented
+    output, so a broken server breaks the render loudly instead of
+    teaching a lie.
+    """
+    server = make_server(index, port=0, max_context=server_budget)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        host, port = server.server_address
+        body = json.dumps({"question": question,
+                           "max_context": per_question_budget}
+                          ).encode("utf-8")
+        request = urllib.request.Request(
+            f"http://{host}:{port}/ask", data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST")
+        try:
+            with urllib.request.urlopen(request) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            payload = json.loads(e.read().decode("utf-8"))
+            raise ValueError(payload.get("error", "serve request failed"))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _context_line(fit):
+    return (f"Context: {fit['chars_in']} / {fit['budget']} chars "
+            f"({fit['kept']} kept, {fit['trimmed']} trimmed, "
+            f"{fit['dropped']} dropped)")
 
 
 def _sample_index():
@@ -99,7 +154,9 @@ def _workflow_section():
         "every answer. The page has a budget box: type a number and "
         "that question answers from at most that many characters — a "
         "server budget is the ceiling, a bigger per-question budget "
-        "is capped at it. `ask-batch` answers a whole question set "
+        "is capped at it. The worked example below shows the real "
+        "round-trip — the same question asked through the page, "
+        "with the cap proven by the reported budget. `ask-batch` answers a whole question set "
         "at once "
         "and can write it as a Markdown FAQ with `-o`.\n\n"
         "6. **Refresh when docs change**: `tinyrag refresh <folder>` "
@@ -139,7 +196,10 @@ def _example_section():
     plain = ask_one(index, EXAMPLE_QUESTION)
     budgeted = ask_one(index, EXAMPLE_QUESTION,
                        max_context=EXAMPLE_BUDGET)
-    fit = budgeted["context"]
+    served = _serve_roundtrip(index, EXAMPLE_QUESTION,
+                              EXAMPLE_BUDGET, EXAMPLE_BUDGET)
+    capped = _serve_roundtrip(index, EXAMPLE_QUESTION,
+                              EXAMPLE_BUDGET, EXAMPLE_OVER_BUDGET)
     return (
         "## Worked example (real output)\n\n"
         "Indexed the three bundled sample docs, then asked one question "
@@ -151,13 +211,21 @@ def _example_section():
         "With `--max-context 200` the same question answers from the "
         "fitted context:\n\n"
         f"A: {budgeted['answer']}\n\n"
-        f"Context: {fit['chars_in']} / {fit['budget']} chars "
-        f"({fit['kept']} kept, {fit['trimmed']} trimmed, "
-        f"{fit['dropped']} dropped)\n\n"
+        f"{_context_line(budgeted['context'])}\n\n"
         "The budgeted answer agrees with the plain answer here because "
         "the best sentence fits inside the budget. When it does not, "
         "the answer changes or becomes an honest miss — and the "
-        "context line says why.\n"
+        "context line says why.\n\n"
+        "The same question through the browser: `tinyrag serve "
+        "--max-context 200`, 200 typed in the page's budget box, "
+        "`POST /ask` answered by the real server:\n\n"
+        f"A: {served['answer']}\n\n"
+        f"{_context_line(served['context'])}\n\n"
+        "The browser answer is the CLI answer — same pipeline, same "
+        "sentence, same fit. Typing 500 in the box instead does not "
+        "buy more context: the server budget is the ceiling, so the "
+        "reported budget stays 200:\n\n"
+        f"{_context_line(capped['context'])}\n"
     )
 
 
