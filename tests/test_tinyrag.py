@@ -225,8 +225,8 @@ class TestAskSources(unittest.TestCase):
         self.assertNotIn("Evidence:", out)
         self.assertIn("couldn't find anything", out)
 
-    def test_version_is_1_15_0(self):
-        self.assertEqual(__version__, "1.17.0")
+    def test_version_is_1_18_0(self):
+        self.assertEqual(__version__, "1.18.0")
 
 
 class TestContext(unittest.TestCase):
@@ -2042,7 +2042,7 @@ class TestServe(unittest.TestCase):
             "ok": True,
             "indexes": [{"name": "index", "docs": 3, "chunks": 3}],
             "max_context": None,
-            "version": "1.17.0"})
+            "version": "1.18.0"})
 
     def test_post_ask_round_trip(self):
         status, payload = self._post(
@@ -2178,7 +2178,7 @@ class TestServeMulti(unittest.TestCase):
             "indexes": [{"name": "course", "docs": 3, "chunks": 3},
                         {"name": "plants", "docs": 1, "chunks": 1}],
             "max_context": None,
-            "version": "1.17.0"})
+            "version": "1.18.0"})
 
     def test_ask_routes_to_named_index(self):
         status, payload = self._post(
@@ -2352,7 +2352,7 @@ class TestServeBudget(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertEqual(payload["max_context"], 200)
-        self.assertEqual(payload["version"], "1.17.0")
+        self.assertEqual(payload["version"], "1.18.0")
 
     def test_post_ask_carries_context(self):
         status, payload = self._post(
@@ -2626,6 +2626,64 @@ class TestSkill(unittest.TestCase):
         self.assertIn(f"wrote {path}", out)
         with open(path, encoding="utf-8") as f:
             self.assertEqual(f.read(), skills.render_skill())
+
+
+class TestServeExample(unittest.TestCase):
+    def test_serve_example_is_real_output(self):
+        # Re-run the exact round-trips the skill renders and demand
+        # the section quote them word for word — including the cap.
+        index = skills._sample_index()
+        served = skills._serve_roundtrip(
+            index, skills.EXAMPLE_QUESTION,
+            skills.EXAMPLE_BUDGET, skills.EXAMPLE_BUDGET)
+        capped = skills._serve_roundtrip(
+            index, skills.EXAMPLE_QUESTION,
+            skills.EXAMPLE_BUDGET, skills.EXAMPLE_OVER_BUDGET)
+        text = skills.render_skill()
+        self.assertIn(f"A: {served['answer']}", text)
+        self.assertIn(skills._context_line(served["context"]), text)
+        # The over-budget ask proves the cap: the reported budget is
+        # the server's 200, not the 500 typed in the box.
+        self.assertEqual(capped["context"]["budget"],
+                         skills.EXAMPLE_BUDGET)
+        self.assertIn(skills._context_line(capped["context"]), text)
+        self.assertIn("Typing 500 in the box", text)
+        self.assertTrue(served["answer"])
+        self.assertTrue(capped["answer"])
+
+    def test_serve_roundtrip_matches_cli(self):
+        # The browser answer is the CLI answer: same pipeline, same
+        # sentence, same fit — the skill must never teach a different
+        # answer than `ask --max-context` gives.
+        index = skills._sample_index()
+        served = skills._serve_roundtrip(
+            index, skills.EXAMPLE_QUESTION,
+            skills.EXAMPLE_BUDGET, skills.EXAMPLE_BUDGET)
+        cli = ask_batch.ask_one(index, skills.EXAMPLE_QUESTION,
+                                max_context=skills.EXAMPLE_BUDGET)
+        self.assertEqual(served["answer"], cli["answer"])
+        self.assertEqual(served["doc"], cli["doc"])
+        self.assertEqual(served["chunk_id"], cli["chunk_id"])
+        self.assertEqual(served["confidence"], cli["confidence"])
+        self.assertEqual(served["context"]["chars_in"],
+                         cli["context"]["chars_in"])
+        self.assertEqual(served["context"]["budget"],
+                         cli["context"]["budget"])
+
+    def test_serve_roundtrip_bad_budget(self):
+        # A bad budget in the box is the server's 400, surfaced as
+        # ValueError with the server's own message — never a mockup.
+        index = skills._sample_index()
+        with self.assertRaises(ValueError) as ctx:
+            skills._serve_roundtrip(index, skills.EXAMPLE_QUESTION,
+                                    skills.EXAMPLE_BUDGET, 0)
+        self.assertIn("max_context must be a positive integer",
+                      str(ctx.exception))
+
+    def test_render_twice_identical(self):
+        # The network step must not make the render flaky: two
+        # renders of the same tree are byte-identical.
+        self.assertEqual(skills.render_skill(), skills.render_skill())
 
 
 if __name__ == "__main__":
