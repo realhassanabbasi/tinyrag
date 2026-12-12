@@ -23,7 +23,8 @@ from .refresh import format_refresh, refresh_index, scan_folder
 from .retriever import retrieve
 from .search import format_search, search_payload
 from .serve import DEFAULT_PORT, serve
-from .skills import render_skill, write_skill
+from .skills import (diff_skill, render_skill, skill_diff_payload,
+                     write_skill)
 from .stats import format_stats, stats_payload
 from .store import build_index, load_index, save_index
 from .vectorizer import build_idf, tokenize, vectorize
@@ -31,7 +32,34 @@ from .vectorizer import build_idf, tokenize, vectorize
 DEFAULT_INDEX = os.path.join(".tinyrag", "index.json")
 
 
-def cmd_skill(out_path: str | None = None) -> None:
+def cmd_skill(out_path: str | None = None,
+              diff_path: str | None = None,
+              fail: bool = False, as_json: bool = False) -> None:
+    if diff_path:
+        try:
+            result = diff_skill(diff_path)
+        except FileNotFoundError:
+            print(f"no such file: {diff_path}")
+            sys.exit(1)
+        if as_json:
+            print(json.dumps(skill_diff_payload(result)))
+        else:
+            installed = result["installed_version"] or "unstamped"
+            print(f"installed: {installed}  "
+                  f"current: {result['current_version']}")
+            for heading in result["added"]:
+                print(f"+ added section: {heading or '(preamble)'}")
+            for heading in result["removed"]:
+                print(f"- removed section: {heading or '(preamble)'}")
+            for heading in result["changed"]:
+                print(f"~ changed section: {heading or '(preamble)'}")
+            if result["drifted"]:
+                print("Drifted — re-export with `tinyrag skill --out DIR`.")
+            else:
+                print("In sync — the installed skill matches this export.")
+        if fail and result["drifted"]:
+            sys.exit(1)
+        return
     if out_path:
         path = write_skill(out_path)
         print(f"wrote {path}")
@@ -440,6 +468,14 @@ def main(argv: list[str] | None = None) -> None:
                         "installable agent skill (SKILL.md)")
     pc.add_argument("--out", default=None, metavar="DIR",
                     help="write DIR/tinyrag/SKILL.md instead of printing")
+    pc.add_argument("--diff", default=None, metavar="PATH",
+                    help="compare an installed SKILL.md against the "
+                    "fresh export and report drift (read-only)")
+    pc.add_argument("--fail", action="store_true",
+                    help="with --diff, exit 1 when the installed "
+                    "skill has drifted (for CI)")
+    pc.add_argument("--json", action="store_true",
+                    help="with --diff, print the drift report as JSON")
 
     pc = sub.add_parser("check", help="re-answer a saved question set, "
                         "flag answers that moved")
@@ -488,7 +524,7 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "diff":
         cmd_diff(args.index_a, args.index_b, args.json)
     elif args.cmd == "skill":
-        cmd_skill(args.out)
+        cmd_skill(args.out, args.diff, args.fail, args.json)
 
 
 if __name__ == "__main__":
