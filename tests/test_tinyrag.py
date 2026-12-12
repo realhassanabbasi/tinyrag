@@ -225,8 +225,8 @@ class TestAskSources(unittest.TestCase):
         self.assertNotIn("Evidence:", out)
         self.assertIn("couldn't find anything", out)
 
-    def test_version_is_1_18_0(self):
-        self.assertEqual(__version__, "1.18.0")
+    def test_version_is_1_19_0(self):
+        self.assertEqual(__version__, "1.19.0")
 
 
 class TestContext(unittest.TestCase):
@@ -2042,7 +2042,7 @@ class TestServe(unittest.TestCase):
             "ok": True,
             "indexes": [{"name": "index", "docs": 3, "chunks": 3}],
             "max_context": None,
-            "version": "1.18.0"})
+            "version": "1.19.0"})
 
     def test_post_ask_round_trip(self):
         status, payload = self._post(
@@ -2178,7 +2178,7 @@ class TestServeMulti(unittest.TestCase):
             "indexes": [{"name": "course", "docs": 3, "chunks": 3},
                         {"name": "plants", "docs": 1, "chunks": 1}],
             "max_context": None,
-            "version": "1.18.0"})
+            "version": "1.19.0"})
 
     def test_ask_routes_to_named_index(self):
         status, payload = self._post(
@@ -2352,7 +2352,7 @@ class TestServeBudget(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertEqual(payload["max_context"], 200)
-        self.assertEqual(payload["version"], "1.18.0")
+        self.assertEqual(payload["version"], "1.19.0")
 
     def test_post_ask_carries_context(self):
         status, payload = self._post(
@@ -2556,6 +2556,7 @@ class TestSkill(unittest.TestCase):
         self.assertIn("description: Answer questions over your own "
                       "documents", text)
         self.assertTrue(text.split("---")[1].strip().startswith("name:"))
+        self.assertIn(f"version: {__version__}", text)
 
     def test_workflow_sections(self):
         text = skills.render_skill()
@@ -2684,6 +2685,126 @@ class TestServeExample(unittest.TestCase):
         # The network step must not make the render flaky: two
         # renders of the same tree are byte-identical.
         self.assertEqual(skills.render_skill(), skills.render_skill())
+
+
+class TestSkillDiff(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.path = os.path.join(self.tmp, "SKILL.md")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _write(self, text):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return self.path
+
+    def test_in_sync(self):
+        result = skills.diff_skill(self._write(skills.render_skill()))
+        self.assertFalse(result["drifted"])
+        self.assertEqual(result["installed_version"], __version__)
+        self.assertEqual(result["current_version"], __version__)
+        self.assertEqual(result["added"], [])
+        self.assertEqual(result["removed"], [])
+        self.assertEqual(result["changed"], [])
+
+    def test_stale_version_only(self):
+        # A pure version bump drifts, but reports no phantom section
+        # change — the stamp is compared on its own.
+        text = skills.render_skill().replace(
+            f"version: {__version__}", "version: 1.17.0")
+        result = skills.diff_skill(self._write(text))
+        self.assertTrue(result["drifted"])
+        self.assertEqual(result["installed_version"], "1.17.0")
+        self.assertEqual(result["added"], [])
+        self.assertEqual(result["changed"], [])
+
+    def test_missing_stamp_drifts(self):
+        text = skills.render_skill().replace(
+            f"version: {__version__}\n", "")
+        result = skills.diff_skill(self._write(text))
+        self.assertTrue(result["drifted"])
+        self.assertIsNone(result["installed_version"])
+
+    def test_changed_section_named(self):
+        text = skills.render_skill().replace(
+            "Cite everything.", "Cite sometimes.")
+        result = skills.diff_skill(self._write(text))
+        self.assertTrue(result["drifted"])
+        self.assertEqual(result["changed"], ["The rules"])
+
+    def test_added_section_named(self):
+        # Simulate an install from before a section existed: the
+        # fresh export gained it, so it is "added".
+        text = skills.render_skill()
+        start = text.index("## Quickstart")
+        result = skills.diff_skill(self._write(text[:start]))
+        self.assertTrue(result["drifted"])
+        self.assertEqual(result["added"], ["Quickstart"])
+
+    def test_removed_section_named(self):
+        text = skills.render_skill() + "\n## Old extra\n\nStale.\n"
+        result = skills.diff_skill(self._write(text))
+        self.assertTrue(result["drifted"])
+        self.assertEqual(result["removed"], ["Old extra"])
+
+    def test_missing_file_raises(self):
+        with self.assertRaises(FileNotFoundError):
+            skills.diff_skill(os.path.join(self.tmp, "nope.md"))
+
+    def test_payload_schema(self):
+        result = skills.diff_skill(self._write(skills.render_skill()))
+        payload = skills.skill_diff_payload(result)
+        self.assertEqual(set(payload), {"path", "installed_version",
+                                        "current_version", "drifted",
+                                        "added", "removed", "changed"})
+        json.dumps(payload)  # must be JSON-serializable
+
+    def test_skill_documents_diff_and_picker(self):
+        text = skills.render_skill()
+        self.assertIn("tinyrag skill --diff", text)
+        self.assertIn("tinyrag serve --index-dir", text)
+        self.assertIn("tinyrag serve --max-context 200", text)
+
+    def test_cli_diff_in_sync(self):
+        self._write(skills.render_skill())
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill", "--diff", self.path])
+        self.assertIn("In sync", buf.getvalue())
+
+    def test_cli_diff_drifted_and_fail(self):
+        text = skills.render_skill().replace(
+            f"version: {__version__}", "version: 1.17.0")
+        self._write(text)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill", "--diff", self.path])
+        self.assertIn("Drifted", buf.getvalue())
+        self.assertIn("installed: 1.17.0", buf.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["skill", "--diff", self.path, "--fail"])
+        self.assertEqual(ctx.exception.code, 1)
+
+    def test_cli_diff_json(self):
+        self._write(skills.render_skill())
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill", "--diff", self.path, "--json"])
+        payload = json.loads(buf.getvalue())
+        self.assertFalse(payload["drifted"])
+        self.assertEqual(payload["current_version"], __version__)
+
+    def test_cli_diff_missing_file_exits_1(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["skill", "--diff",
+                      os.path.join(self.tmp, "nope.md")])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("no such file", buf.getvalue())
 
 
 if __name__ == "__main__":
