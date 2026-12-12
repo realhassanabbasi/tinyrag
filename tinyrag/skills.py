@@ -13,6 +13,11 @@ real HTTP response — including a second ask above the server budget
 that proves the cap, because the reported budget is the server's.
 The command table is checked against the real CLI parser by
 the test suite: every subcommand the parser knows must appear here.
+
+The frontmatter carries a `version:` stamp, and `diff_skill()`
+compares an installed copy against the fresh export section by
+section — a skill installed once goes stale as the tool moves on,
+and the drift check names exactly what changed since the install.
 """
 
 import json
@@ -21,6 +26,7 @@ import threading
 import urllib.error
 import urllib.request
 
+from . import __version__
 from .ask_batch import ask_one
 from .chunker import chunk_folder
 from .serve import make_server
@@ -188,6 +194,11 @@ def _rules_section():
         "- **Re-check after edits.** Documents change; answers move. "
         "Run `check` after every edit and treat a flagged change as a "
         "regression until you have read both answers.\n"
+        "- **Keep this skill fresh.** It is stamped with the TinyRAG "
+        "version that exported it. Run `tinyrag skill --diff "
+        "<installed SKILL.md> --fail` in CI: a copy installed before "
+        "a feature landed drifts, and the diff names the sections "
+        "that changed.\n"
     )
 
 
@@ -238,6 +249,7 @@ def render_skill(name=SKILL_NAME):
         "offline RAG — index, ask with citations, budget the context, "
         "guard the answers with check/compare — no API key, no internet, "
         "zero dependencies.\n"
+        f"version: {__version__}\n"
         "---\n"
     )
     body = (
@@ -259,10 +271,99 @@ def render_skill(name=SKILL_NAME):
         "tinyrag ask \"What is RAG?\" --max-context 200 --show-context\n"
         "tinyrag check questions.json --record   # record expectations\n"
         "tinyrag check questions.json            # re-check after edits\n"
-        "tinyrag serve                           # ask in the browser\n"
+        "tinyrag serve --max-context 200         # ask in the browser, budgeted\n"
+        "tinyrag serve --index-dir indexes/      # picker page over many indexes\n"
+        "tinyrag skill --diff ~/.claude/skills/tinyrag/SKILL.md --fail\n"
         "```\n"
     )
     return frontmatter + body
+
+
+def _split_sections(text):
+    """Map each `## ` heading to the text under it ("" = preamble)."""
+    sections = {"": []}
+    current = ""
+    for line in text.splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+            sections[current] = [line]
+        else:
+            sections[current].append(line)
+    return {h: "\n".join(lines).strip() for h, lines in sections.items()}
+
+
+def _without_version_line(text):
+    """The text with its `version:` frontmatter line removed.
+
+    The stamp is compared on its own — leaving it in the section
+    text would report every version bump as a phantom change to
+    the pre-heading section.
+    """
+    return "\n".join(
+        line for line in text.splitlines()
+        if not line.startswith("version:"))
+
+
+def _installed_version(text):
+    """The `version:` line from a skill's frontmatter, or None."""
+    if not text.startswith("---\n"):
+        return None
+    frontmatter = text.split("---", 2)[1]
+    for line in frontmatter.splitlines():
+        if line.startswith("version:"):
+            return line.split(":", 1)[1].strip() or None
+    return None
+
+
+def diff_skill(path, name=SKILL_NAME):
+    """Diff an installed SKILL.md against the fresh export.
+
+    Returns {"path", "installed_version", "current_version",
+    "drifted", "added", "removed", "changed"} where added/removed/
+    changed are sorted heading lists, from the fresh export's point
+    of view (added = the export gained it since the install).
+    Raises FileNotFoundError when the installed file is missing —
+    a missing skill is not "in sync". A copy with no version stamp
+    (exported before stamps existed) drifts honestly.
+    """
+    with open(path, encoding="utf-8") as f:
+        installed = f.read()
+    fresh = render_skill(name)
+    installed_sections = _split_sections(_without_version_line(installed))
+    fresh_sections = _split_sections(_without_version_line(fresh))
+    added = sorted(h for h in fresh_sections
+                   if h not in installed_sections)
+    removed = sorted(h for h in installed_sections
+                     if h not in fresh_sections)
+    changed = sorted(
+        h for h in fresh_sections
+        if h in installed_sections
+        and fresh_sections[h] != installed_sections[h])
+    installed_version = _installed_version(installed)
+    drifted = bool(added or removed or changed
+                   or installed_version != __version__)
+    return {
+        "path": path,
+        "installed_version": installed_version,
+        "current_version": __version__,
+        "drifted": drifted,
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+    }
+
+
+def skill_diff_payload(result):
+    """Machine-readable envelope for a skill-drift result."""
+    return {
+        "path": result["path"],
+        "installed_version": result["installed_version"],
+        "current_version": result["current_version"],
+        "drifted": result["drifted"],
+        "added": result["added"],
+        "removed": result["removed"],
+        "changed": result["changed"],
+    }
 
 
 def write_skill(directory, name=SKILL_NAME, text=None):
