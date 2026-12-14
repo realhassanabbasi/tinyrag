@@ -23,6 +23,7 @@ from .refresh import format_refresh, refresh_index, scan_folder
 from .retriever import retrieve
 from .search import format_search, search_payload
 from .serve import DEFAULT_PORT, serve
+from .skill_gate import render_gate
 from .skills import (diff_skill, render_skill, skill_diff_payload,
                      write_skill)
 from .stats import format_stats, stats_payload
@@ -34,7 +35,21 @@ DEFAULT_INDEX = os.path.join(".tinyrag", "index.json")
 
 def cmd_skill(out_path: str | None = None,
               diff_path: str | None = None,
-              fail: bool = False, as_json: bool = False) -> None:
+              fail: bool = False, as_json: bool = False,
+              gate: bool = False, drift: list | None = None,
+              no_drift: bool = False) -> None:
+    if (drift or no_drift) and not gate:
+        print("--drift/--no-drift only work with --gate")
+        sys.exit(1)
+    if gate:
+        if out_path or diff_path or fail or as_json:
+            print("--gate cannot combine with --out/--diff/--fail/--json")
+            sys.exit(1)
+        if drift and no_drift:
+            print("--drift and --no-drift cannot combine")
+            sys.exit(1)
+        print(render_gate([] if no_drift else drift), end="")
+        return
     if diff_path:
         try:
             result = diff_skill(diff_path)
@@ -476,6 +491,17 @@ def main(argv: list[str] | None = None) -> None:
                     "skill has drifted (for CI)")
     pc.add_argument("--json", action="store_true",
                     help="with --diff, print the drift report as JSON")
+    pc.add_argument("--gate", action="store_true",
+                    help="print a ready-to-paste CI workflow and "
+                    "pre-commit hook that fail on a stale vendored "
+                    "skill copy")
+    pc.add_argument("--drift", action="append", default=None,
+                    metavar="PATH",
+                    help="with --gate, guard this installed skill "
+                    "copy instead of the default (repeatable)")
+    pc.add_argument("--no-drift", action="store_true",
+                    help="with --gate, print the gate with no drift "
+                    "check")
 
     pc = sub.add_parser("check", help="re-answer a saved question set, "
                         "flag answers that moved")
@@ -524,7 +550,8 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "diff":
         cmd_diff(args.index_a, args.index_b, args.json)
     elif args.cmd == "skill":
-        cmd_skill(args.out, args.diff, args.fail, args.json)
+        cmd_skill(args.out, args.diff, args.fail, args.json,
+                  args.gate, args.drift, args.no_drift)
 
 
 if __name__ == "__main__":
