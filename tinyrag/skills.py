@@ -198,7 +198,9 @@ def _rules_section():
         "version that exported it. Run `tinyrag skill --diff "
         "<installed SKILL.md> --fail` in CI: a copy installed before "
         "a feature landed drifts, and the diff names the sections "
-        "that changed.\n"
+        "that changed. `tinyrag skill --gate` prints the ready-to-"
+        "paste workflow and pre-commit hook that run that check on "
+        "the vendored copy.\n"
     )
 
 
@@ -274,6 +276,7 @@ def render_skill(name=SKILL_NAME):
         "tinyrag serve --max-context 200         # ask in the browser, budgeted\n"
         "tinyrag serve --index-dir indexes/      # picker page over many indexes\n"
         "tinyrag skill --diff ~/.claude/skills/tinyrag/SKILL.md --fail\n"
+        "tinyrag skill --gate                    # CI + pre-commit drift gate\n"
         "```\n"
     )
     return frontmatter + body
