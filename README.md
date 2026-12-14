@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-216%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-228%20passing-brightgreen?style=flat-square)
 ![Deps](https://img.shields.io/badge/dependencies-zero-blue?style=flat-square)
 [![Live demo](https://img.shields.io/badge/demo-live%20showcase-0D9488?style=flat-square)](https://realhassanabbasi.github.io/tinyrag/)
 
@@ -28,7 +28,7 @@ TinyRAG is a minimal Retrieval-Augmented Generation pipeline built **from scratc
 - **Merge two indexes** — `merge` combines two indexes into one searchable index (notes + docs, v1 + v2) with IDF rebuilt over the merged corpus; exact duplicates are kept once, same-doc conflicts keep the first index's version and name the doc in the report, never silently dropped; `-o` sets the output file (default `merged.json`), `--force` overwrites it
 - **Diff two indexes** — `diff` shows what content changed between two index files, doc by doc: only in A, only in B, identical, or changed (chunk counts plus added/removed/rewritten chunk ids); `--json` prints it for scripts — run it before a merge, since a changed doc is exactly the doc `merge` resolves first-wins
 - **Ask in the browser** — `serve` starts a tiny local web UI on localhost (stdlib only, no files served from disk): type a question, get the same quoted answer the CLI gives, with its citation and evidence list; `GET /health` reports the loaded index, `POST /ask` answers JSON for scripts; `serve --index-dir DIR` serves every index in a folder with a picker in the page; `serve --max-context N` caps the context each browser answer is drawn from, the same budget `ask` uses — and the page has a budget box, so one question can use a tighter budget than the next, capped at the server's budget
-- **Agent skill export** — `tinyrag skill` prints the whole workflow (index → ask with citations → budget the context → guard with check/compare → serve) as an installable `SKILL.md` for Claude Code, Codex, and Cursor; `skill --out DIR` writes `DIR/tinyrag/SKILL.md`, the layout agent CLIs expect. The worked example in the skill is produced by a real ask over the bundled sample docs at render time, never a mockup — and now ends with a real serve round-trip: the skill starts the actual web server, asks through `POST /ask` with the page's budget box set, and quotes the real response, including a 500-char ask capped at the server's 200. The test suite checks the skill's command table against the real CLI parser, the serve example against a live round-trip, and — since v1.19.0 — the exported skill carries a `version:` stamp: `skill --diff PATH` compares an installed copy against the fresh export section by section (`--fail` exits 1 on drift for CI, `--json` for dashboards), so a skill installed before a feature landed is caught instead of silently teaching the old workflow
+- **Agent skill export** — `tinyrag skill` prints the whole workflow (index → ask with citations → budget the context → guard with check/compare → serve) as an installable `SKILL.md` for Claude Code, Codex, and Cursor; `skill --out DIR` writes `DIR/tinyrag/SKILL.md`, the layout agent CLIs expect. The worked example in the skill is produced by a real ask over the bundled sample docs at render time, never a mockup — and now ends with a real serve round-trip: the skill starts the actual web server, asks through `POST /ask` with the page's budget box set, and quotes the real response, including a 500-char ask capped at the server's 200. The test suite checks the skill's command table against the real CLI parser, the serve example against a live round-trip, and — since v1.19.0 — the exported skill carries a `version:` stamp: `skill --diff PATH` compares an installed copy against the fresh export section by section (`--fail` exits 1 on drift for CI, `--json` for dashboards), so a skill installed before a feature landed is caught instead of silently teaching the old workflow; since v1.20.0, `skill --gate` prints the ready-to-paste GitHub Actions workflow and pre-commit hook that run that drift check on the vendored copy (`--drift PATH` repeatable, `--no-drift` opts out)
 - **IDF-weighted sentence picking** — rare terms (backpropagation) outrank common ones
 
 ## 🚀 Quickstart
@@ -707,7 +707,7 @@ curl http://127.0.0.1:8000/health
 ```
 
 ```json
-{"ok": true, "indexes": [{"name": "index", "docs": 3, "chunks": 3}], "max_context": null, "version": "1.19.0"}
+{"ok": true, "indexes": [{"name": "index", "docs": 3, "chunks": 3}], "max_context": null, "version": "1.20.0"}
 ```
 
 ```bash
@@ -787,7 +787,7 @@ curl http://127.0.0.1:8000/health
 ```
 
 ```json
-{"ok": true, "indexes": [{"name": "course", "docs": 3, "chunks": 3}, {"name": "plants", "docs": 1, "chunks": 1}], "max_context": null, "version": "1.19.0"}
+{"ok": true, "indexes": [{"name": "course", "docs": 3, "chunks": 3}, {"name": "plants", "docs": 1, "chunks": 1}], "max_context": null, "version": "1.20.0"}
 ```
 
 ```bash
@@ -900,9 +900,48 @@ tinyrag skill --diff ~/.claude/skills/tinyrag/SKILL.md --json   # machine-readab
 Real output against a stale 1.17.0 install missing a section:
 
 ```
-installed: 1.17.0  current: 1.19.0
+installed: 1.17.0  current: 1.20.0
 + added section: Quickstart
 Drifted — re-export with `tinyrag skill --out DIR`.
+```
+
+The drift check only guards a copy if it runs in automation, so
+`skill --gate` prints the wiring — a GitHub Actions workflow and a
+pre-commit hook, both diffing the vendored copy by default:
+
+```bash
+tinyrag skill --gate                              # guard skills/tinyrag/SKILL.md
+tinyrag skill --gate --drift path/to/SKILL.md     # guard another copy (repeatable)
+tinyrag skill --gate --no-drift                   # gate with no drift check
+```
+
+Real output:
+
+```
+GitHub Actions workflow:
+
+# .github/workflows/tinyrag-skill.yml
+name: tinyrag skill drift
+on: [push, pull_request]
+jobs:
+  skill-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install tinyrag
+      # fail if the vendored skill copy is stale
+      - run: tinyrag skill --diff skills/tinyrag/SKILL.md --fail
+
+pre-commit hook:
+
+# .git/hooks/pre-commit  (chmod +x it)
+#!/bin/sh
+set -e
+# fail if the vendored skill copy is stale
+tinyrag skill --diff skills/tinyrag/SKILL.md --fail
 ```
 
 A fresh export diffs as `In sync`, a copy with no version stamp
@@ -962,10 +1001,10 @@ output above is real, captured from the installed package.
 ## 🧪 Tests
 
 ```bash
-python -m unittest discover -s tests   # 216 tests, all passing
+python -m unittest discover -s tests   # 228 tests, all passing
 ```
 
-Covers: chunking boundaries and overlap, TF-IDF normalization and IDF weighting, cosine sanity, retrieval ranking, IDF-weighted answer picking, honest-miss behavior, index save/load roundtrip, context budget (whole-chunk fit, best-first trim in original order, no-term sentences dropped, chunk dropped when nothing fits, zero-score chunks ignored, budget validation, payload schema, format output, `ask --max-context`/`--show-context`/--json CLI incl. tiny-budget honest miss and huge-budget no-op), evidence rows (shape, zero-score drop, excerpt truncation, --sources/--json CLI, miss shows no evidence), refresh (no-change no-op, edited/added/deleted files, legacy-index rebuild, missing index/folder, --json report), stats (aggregates, per-doc rows, top terms by chunk count, empty index, largest doc, text/--json CLI, missing index), check (record fills expectations, steady on no change, changed after edit+refresh incl. honest miss, unrecorded never a failure, malformed JSON refused, text/--json CLI, --fail-on-change exit codes, missing file exits 1; check budget: rows agree with `ask --max-context` incl. the context object, tiny-budget change flagged honestly, record under a budget guards budgeted answers, bad budget raises/exits 1, text/--json/--record name the budget), search (known-term match, best-first across docs, no-overlap empty result, -k cap, agreement with ask evidence, text/--json CLI, no-match message, missing index), ask-batch (known-question answer, honest miss, counts math, agreement with ask, Markdown report, text/--json CLI, -o writes file, missing/malformed file exit 1; batch budget: rows agree with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, bad budget raises/exits 1, text/Markdown/--json carry the context line), compare (changed/same/moved/new-answer/lost-answer/still-missed, counts math, agreement with ask on both sides, Markdown report, text/--json CLI, -o writes file, missing index/file, malformed file exit 1; compare budget: rows agree with `ask --max-context` on both sides incl. both context objects, tiny-budget status flip to still-missed, bad budget raises/exits 1, text/Markdown/--json carry the context lines), merge (disjoint counts, answers from both sides, agreement with ask, IDF rebuilt over the merged corpus, exact duplicates skipped, conflict keeps first, meta merged, text/--json CLI, missing index, existing output refused without --force), diff (identical indexes, only-in-each-side, changed-doc chunk math incl. added/removed/changed ids, empty indexes, text/--json CLI, missing index, diff predicts merge conflicts), serve (browser answer agrees with the CLI, miss shape, page has the ask form and no external assets, GET / serves the page, /health schema, POST /ask round-trip incl. miss, empty-question and bad-JSON 400s, unknown-route 404, missing index message; multi-index: folder load skips junk, page has the picker, /health lists indexes, /ask routes by name, wrong-index miss, unknown/no-index 400s, payload names its index, --index-dir empty/missing/conflict messages; serve budget: browser answer with a budget agrees with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, /health reports the budget, page renders the context line, bad budget exits 1), skill export (frontmatter incl. version stamp, workflow/rules/commands/example sections, command table matches the real CLI parser exactly, worked example quotes a real ask incl. the budgeted context line, `skill --out` writes `DIR/tinyrag/SKILL.md`, CLI print; skill drift: in-sync, stale-version-only with no phantom section, missing stamp, changed/added/removed section named, missing file raises/exits 1, payload schema, CLI text/JSON/--fail), and a full end-to-end run over the sample docs.
+Covers: chunking boundaries and overlap, TF-IDF normalization and IDF weighting, cosine sanity, retrieval ranking, IDF-weighted answer picking, honest-miss behavior, index save/load roundtrip, context budget (whole-chunk fit, best-first trim in original order, no-term sentences dropped, chunk dropped when nothing fits, zero-score chunks ignored, budget validation, payload schema, format output, `ask --max-context`/`--show-context`/--json CLI incl. tiny-budget honest miss and huge-budget no-op), evidence rows (shape, zero-score drop, excerpt truncation, --sources/--json CLI, miss shows no evidence), refresh (no-change no-op, edited/added/deleted files, legacy-index rebuild, missing index/folder, --json report), stats (aggregates, per-doc rows, top terms by chunk count, empty index, largest doc, text/--json CLI, missing index), check (record fills expectations, steady on no change, changed after edit+refresh incl. honest miss, unrecorded never a failure, malformed JSON refused, text/--json CLI, --fail-on-change exit codes, missing file exits 1; check budget: rows agree with `ask --max-context` incl. the context object, tiny-budget change flagged honestly, record under a budget guards budgeted answers, bad budget raises/exits 1, text/--json/--record name the budget), search (known-term match, best-first across docs, no-overlap empty result, -k cap, agreement with ask evidence, text/--json CLI, no-match message, missing index), ask-batch (known-question answer, honest miss, counts math, agreement with ask, Markdown report, text/--json CLI, -o writes file, missing/malformed file exit 1; batch budget: rows agree with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, bad budget raises/exits 1, text/Markdown/--json carry the context line), compare (changed/same/moved/new-answer/lost-answer/still-missed, counts math, agreement with ask on both sides, Markdown report, text/--json CLI, -o writes file, missing index/file, malformed file exit 1; compare budget: rows agree with `ask --max-context` on both sides incl. both context objects, tiny-budget status flip to still-missed, bad budget raises/exits 1, text/Markdown/--json carry the context lines), merge (disjoint counts, answers from both sides, agreement with ask, IDF rebuilt over the merged corpus, exact duplicates skipped, conflict keeps first, meta merged, text/--json CLI, missing index, existing output refused without --force), diff (identical indexes, only-in-each-side, changed-doc chunk math incl. added/removed/changed ids, empty indexes, text/--json CLI, missing index, diff predicts merge conflicts), serve (browser answer agrees with the CLI, miss shape, page has the ask form and no external assets, GET / serves the page, /health schema, POST /ask round-trip incl. miss, empty-question and bad-JSON 400s, unknown-route 404, missing index message; multi-index: folder load skips junk, page has the picker, /health lists indexes, /ask routes by name, wrong-index miss, unknown/no-index 400s, payload names its index, --index-dir empty/missing/conflict messages; serve budget: browser answer with a budget agrees with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, /health reports the budget, page renders the context line, bad budget exits 1), skill export (frontmatter incl. version stamp, workflow/rules/commands/example sections, command table matches the real CLI parser exactly, worked example quotes a real ask incl. the budgeted context line, `skill --out` writes `DIR/tinyrag/SKILL.md`, CLI print; skill drift: in-sync, stale-version-only with no phantom section, missing stamp, changed/added/removed section named, missing file raises/exits 1, payload schema, CLI text/JSON/--fail; skill gate: default/custom/empty drift paths, quoted paths, bad drift refused, exported skill documents --gate, CLI --gate/--drift/--no-drift and conflict exits), and a full end-to-end run over the sample docs.
 
 ## 📁 Project structure
 
@@ -973,6 +1012,7 @@ Covers: chunking boundaries and overlap, TF-IDF normalization and IDF weighting,
 tinyrag/
 ├── tinyrag/
 │   ├── cli.py          # index / ask / refresh / stats / check / search / ask-batch / compare / merge / diff / serve / skill commands
+│   ├── skill_gate.py   # skill --gate — prints the CI workflow + pre-commit hook that fail on a stale vendored skill
 │   ├── skills.py       # agent skill export — renders the RAG workflow as SKILL.md from the real pipeline (worked example is a real ask + a real serve round-trip; version-stamped, diff_skill reports drift)
 │   ├── chunker.py      # sliding-window chunking
 │   ├── vectorizer.py   # tokenizer + TF-IDF + cosine, from scratch
