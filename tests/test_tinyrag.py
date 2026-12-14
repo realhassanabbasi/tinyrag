@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from tinyrag import (__version__, answerer, ask_batch, check, chunker,
                      compare, context, diff, evidence, merge, retriever,
-                     search, serve, skills, stats, store, vectorizer)
+                     search, serve, skill_gate, skills, stats, store, vectorizer)
 from tinyrag.cli import main
 
 
@@ -225,8 +225,8 @@ class TestAskSources(unittest.TestCase):
         self.assertNotIn("Evidence:", out)
         self.assertIn("couldn't find anything", out)
 
-    def test_version_is_1_19_0(self):
-        self.assertEqual(__version__, "1.19.0")
+    def test_version_is_1_20_0(self):
+        self.assertEqual(__version__, "1.20.0")
 
 
 class TestContext(unittest.TestCase):
@@ -2042,7 +2042,7 @@ class TestServe(unittest.TestCase):
             "ok": True,
             "indexes": [{"name": "index", "docs": 3, "chunks": 3}],
             "max_context": None,
-            "version": "1.19.0"})
+            "version": "1.20.0"})
 
     def test_post_ask_round_trip(self):
         status, payload = self._post(
@@ -2178,7 +2178,7 @@ class TestServeMulti(unittest.TestCase):
             "indexes": [{"name": "course", "docs": 3, "chunks": 3},
                         {"name": "plants", "docs": 1, "chunks": 1}],
             "max_context": None,
-            "version": "1.19.0"})
+            "version": "1.20.0"})
 
     def test_ask_routes_to_named_index(self):
         status, payload = self._post(
@@ -2352,7 +2352,7 @@ class TestServeBudget(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertEqual(payload["max_context"], 200)
-        self.assertEqual(payload["version"], "1.19.0")
+        self.assertEqual(payload["version"], "1.20.0")
 
     def test_post_ask_carries_context(self):
         status, payload = self._post(
@@ -2805,6 +2805,88 @@ class TestSkillDiff(unittest.TestCase):
                       os.path.join(self.tmp, "nope.md")])
         self.assertEqual(ctx.exception.code, 1)
         self.assertIn("no such file", buf.getvalue())
+
+
+class TestSkillGate(unittest.TestCase):
+    def test_default_drift_path(self):
+        self.assertEqual(skill_gate.DEFAULT_DRIFT_PATHS,
+                         ["skills/tinyrag/SKILL.md"])
+
+    def test_workflow_guards_default_copy(self):
+        out = skill_gate.render_workflow()
+        self.assertIn("- run: tinyrag skill --diff "
+                      "skills/tinyrag/SKILL.md --fail", out)
+        self.assertIn("actions/checkout@v4", out)
+
+    def test_hook_guards_default_copy(self):
+        out = skill_gate.render_precommit_hook()
+        self.assertIn("#!/bin/sh", out)
+        self.assertIn("tinyrag skill --diff "
+                      "skills/tinyrag/SKILL.md --fail", out)
+
+    def test_custom_drift_paths(self):
+        out = skill_gate.render_gate(["a/SKILL.md", "b/SKILL.md"])
+        self.assertEqual(out.count("tinyrag skill --diff"), 4)
+        self.assertIn("a/SKILL.md", out)
+        self.assertIn("b/SKILL.md", out)
+
+    def test_empty_drift_checks_nothing(self):
+        out = skill_gate.render_gate([])
+        self.assertNotIn("tinyrag skill --diff", out)
+        self.assertIn("nothing to check", out)
+
+    def test_path_with_spaces_is_quoted(self):
+        out = skill_gate.render_workflow(["my skills/SKILL.md"])
+        self.assertIn("'my skills/SKILL.md'", out)
+
+    def test_bad_drift_raises(self):
+        for bad in ["skills/tinyrag/SKILL.md", [""], [42], [None]]:
+            with self.assertRaises(ValueError):
+                skill_gate.render_gate(bad)
+
+    def test_exported_skill_documents_gate(self):
+        text = skills.render_skill()
+        self.assertIn("tinyrag skill --gate", text)
+
+    def test_cli_gate_prints_both(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill", "--gate"])
+        out = buf.getvalue()
+        self.assertIn("GitHub Actions workflow:", out)
+        self.assertIn("pre-commit hook:", out)
+        self.assertIn("skills/tinyrag/SKILL.md --fail", out)
+
+    def test_cli_gate_drift_and_no_drift(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill", "--gate", "--drift", "x/SKILL.md",
+                  "--drift", "y/SKILL.md"])
+        self.assertEqual(buf.getvalue().count("--diff"), 4)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill", "--gate", "--no-drift"])
+        self.assertNotIn("--diff", buf.getvalue())
+
+    def test_cli_gate_conflicts_exit_1(self):
+        for argv in (["skill", "--gate", "--diff", "x.md"],
+                     ["skill", "--gate", "--json"],
+                     ["skill", "--gate", "--drift", "x.md",
+                      "--no-drift"]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    main(argv)
+            self.assertEqual(ctx.exception.code, 1)
+
+    def test_cli_drift_without_gate_exits_1(self):
+        for argv in (["skill", "--drift", "x.md"],
+                     ["skill", "--no-drift"]):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                with self.assertRaises(SystemExit) as ctx:
+                    main(argv)
+            self.assertEqual(ctx.exception.code, 1)
+            self.assertIn("only work with --gate", buf.getvalue())
 
 
 if __name__ == "__main__":
