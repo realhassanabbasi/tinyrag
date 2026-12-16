@@ -200,7 +200,9 @@ def _rules_section():
         "a feature landed drifts, and the diff names the sections "
         "that changed. `tinyrag skill --gate` prints the ready-to-"
         "paste workflow and pre-commit hook that run that check on "
-        "the vendored copy.\n"
+        "the vendored copy, and `tinyrag skill --gate --check` runs "
+        "the same gate locally, right now, exiting 1 when a guarded "
+        "copy is stale or missing.\n"
     )
 
 
@@ -277,6 +279,7 @@ def render_skill(name=SKILL_NAME):
         "tinyrag serve --index-dir indexes/      # picker page over many indexes\n"
         "tinyrag skill --diff ~/.claude/skills/tinyrag/SKILL.md --fail\n"
         "tinyrag skill --gate                    # CI + pre-commit drift gate\n"
+        "tinyrag skill --gate --check            # run that gate locally now\n"
         "```\n"
     )
     return frontmatter + body
