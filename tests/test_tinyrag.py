@@ -226,7 +226,7 @@ class TestAskSources(unittest.TestCase):
         self.assertIn("couldn't find anything", out)
 
     def test_version_is_1_20_0(self):
-        self.assertEqual(__version__, "1.20.0")
+        self.assertEqual(__version__, "1.21.0")
 
 
 class TestContext(unittest.TestCase):
@@ -2042,7 +2042,7 @@ class TestServe(unittest.TestCase):
             "ok": True,
             "indexes": [{"name": "index", "docs": 3, "chunks": 3}],
             "max_context": None,
-            "version": "1.20.0"})
+            "version": "1.21.0"})
 
     def test_post_ask_round_trip(self):
         status, payload = self._post(
@@ -2178,7 +2178,7 @@ class TestServeMulti(unittest.TestCase):
             "indexes": [{"name": "course", "docs": 3, "chunks": 3},
                         {"name": "plants", "docs": 1, "chunks": 1}],
             "max_context": None,
-            "version": "1.20.0"})
+            "version": "1.21.0"})
 
     def test_ask_routes_to_named_index(self):
         status, payload = self._post(
@@ -2352,7 +2352,7 @@ class TestServeBudget(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertEqual(payload["max_context"], 200)
-        self.assertEqual(payload["version"], "1.20.0")
+        self.assertEqual(payload["version"], "1.21.0")
 
     def test_post_ask_carries_context(self):
         status, payload = self._post(
@@ -2887,6 +2887,112 @@ class TestSkillGate(unittest.TestCase):
                     main(argv)
             self.assertEqual(ctx.exception.code, 1)
             self.assertIn("only work with --gate", buf.getvalue())
+
+
+class TestSkillGateCheck(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.fresh = os.path.join(self.tmp, "fresh.md")
+        with open(self.fresh, "w", encoding="utf-8") as fh:
+            fh.write(skills.render_skill())
+        self.stale = os.path.join(self.tmp, "stale.md")
+        with open(self.stale, "w", encoding="utf-8") as fh:
+            fh.write(skills.render_skill().replace(
+                "version: " + __version__, "version: 1.17.0"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_check_fresh_copy_passes(self):
+        result = skill_gate.check_gate([self.fresh])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["drifted"], [])
+        self.assertIn("Gate: PASS",
+                      skill_gate.format_gate_check(result))
+
+    def test_check_stale_copy_fails_and_names_it(self):
+        result = skill_gate.check_gate([self.fresh, self.stale])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["drifted"], [self.stale])
+        out = skill_gate.format_gate_check(result)
+        self.assertIn("drifted: " + self.stale, out)
+        self.assertIn("Gate: FAIL", out)
+
+    def test_check_missing_copy_is_drift_not_crash(self):
+        missing = os.path.join(self.tmp, "nope.md")
+        result = skill_gate.check_gate([missing])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["results"][0]["error"],
+                         "no such file")
+        self.assertIn("missing: " + missing,
+                      skill_gate.format_gate_check(result))
+
+    def test_check_empty_guards_nothing_and_passes(self):
+        result = skill_gate.check_gate([])
+        self.assertTrue(result["ok"])
+        self.assertIn("nothing to check",
+                      skill_gate.format_gate_check(result))
+
+    def test_check_dedupes_paths(self):
+        result = skill_gate.check_gate([self.fresh, self.fresh])
+        self.assertEqual(result["paths"], [self.fresh])
+        self.assertEqual(len(result["results"]), 1)
+
+    def test_check_bad_drift_raises(self):
+        with self.assertRaises(ValueError):
+            skill_gate.check_gate("skills/tinyrag/SKILL.md")
+
+    def test_payload_schema(self):
+        payload = skill_gate.gate_check_payload(
+            skill_gate.check_gate([self.fresh, self.stale]))
+        self.assertEqual(set(payload),
+                         {"ok", "paths", "drifted", "copies"})
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["drifted"], [self.stale])
+        self.assertIsNone(payload["copies"][0]["error"])
+        self.assertTrue(payload["copies"][1]["drifted"])
+
+    def test_exported_skill_documents_gate_check(self):
+        self.assertIn("tinyrag skill --gate --check",
+                      skills.render_skill())
+
+    def test_cli_gate_check_passes_fresh(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill", "--gate", "--check",
+                  "--drift", self.fresh])
+        self.assertIn("in sync: " + self.fresh, buf.getvalue())
+        self.assertIn("Gate: PASS", buf.getvalue())
+
+    def test_cli_gate_check_stale_exits_1(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["skill", "--gate", "--check",
+                      "--drift", self.stale])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("Gate: FAIL", buf.getvalue())
+
+    def test_cli_gate_check_json(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill", "--gate", "--check",
+                  "--drift", self.fresh, "--json"])
+        payload = json.loads(buf.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["paths"], [self.fresh])
+
+    def test_cli_check_conflicts_exit_1(self):
+        for argv in (["skill", "--check"],
+                     ["skill", "--gate", "--check",
+                      "--diff", "x.md"],
+                     ["skill", "--gate", "--check", "--out", "d"],
+                     ["skill", "--gate", "--check",
+                      "--drift", "x.md", "--no-drift"]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    main(argv)
+            self.assertEqual(ctx.exception.code, 1)
 
 
 if __name__ == "__main__":
