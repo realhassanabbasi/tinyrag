@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import shlex
 
+from .skills import diff_skill, skill_diff_payload
+
 # Where `tinyrag skill --out skills/` installs the copy a repo vendors.
 DEFAULT_DRIFT_PATHS = ["skills/tinyrag/SKILL.md"]
 
@@ -84,3 +86,75 @@ def render_gate(drift=None):
         + "\npre-commit hook:\n\n"
         + render_precommit_hook(drift)
     )
+
+
+def check_gate(drift=None):
+    """Run the gate locally: diff every guarded copy, right now.
+
+    Printing the workflow (render_gate) only helps once it is pasted
+    into CI. This is the same check, executed: each guarded copy is
+    diffed against the fresh export, a missing copy counts as
+    drifted (never a crash), duplicates are checked once, and the
+    result says plainly whether the gate passes.
+    """
+    paths = []
+    for path in _validate(drift):
+        if path not in paths:
+            paths.append(path)
+    results = []
+    for path in paths:
+        try:
+            result = diff_skill(path)
+            result["error"] = None
+        except FileNotFoundError:
+            result = {"path": path, "installed_version": None,
+                      "current_version": None, "added": [],
+                      "removed": [], "changed": [], "drifted": True,
+                      "error": "no such file"}
+        results.append(result)
+    drifted = [r["path"] for r in results if r["drifted"]]
+    return {"paths": paths, "results": results,
+            "drifted": drifted, "ok": not drifted}
+
+
+def gate_check_payload(result):
+    """Machine-readable envelope for a check_gate() result."""
+    copies = []
+    for r in result["results"]:
+        entry = skill_diff_payload(r) if r["error"] is None else {
+            "path": r["path"], "installed_version": None,
+            "current_version": None, "added": [], "removed": [],
+            "changed": [], "drifted": True}
+        entry["error"] = r["error"]
+        copies.append(entry)
+    return {"ok": result["ok"], "paths": result["paths"],
+            "drifted": result["drifted"], "copies": copies}
+
+
+def format_gate_check(result):
+    """Human report for a check_gate() result, one line per copy."""
+    if not result["paths"]:
+        return ("No drift paths configured — nothing to check.\n"
+                "Gate: PASS (nothing guarded)\n")
+    lines = []
+    for r in result["results"]:
+        if r["error"] is not None:
+            lines.append(f"missing: {r['path']} — no such file")
+        elif r["drifted"]:
+            installed = r["installed_version"] or "unstamped"
+            sections = (len(r["added"]) + len(r["removed"])
+                        + len(r["changed"]))
+            lines.append(
+                f"drifted: {r['path']} "
+                f"(installed {installed}, current "
+                f"{r['current_version']}, {sections} section(s) differ)")
+        else:
+            lines.append(f"in sync: {r['path']} "
+                         f"({r['current_version']})")
+    if result["ok"]:
+        lines.append("Gate: PASS — every guarded copy is in sync.")
+    else:
+        lines.append(
+            "Gate: FAIL — re-export with `tinyrag skill --out DIR`, "
+            "then commit the refreshed copy.")
+    return "\n".join(lines) + "\n"
