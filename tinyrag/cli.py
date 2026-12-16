@@ -23,7 +23,7 @@ from .refresh import format_refresh, refresh_index, scan_folder
 from .retriever import retrieve
 from .search import format_search, search_payload
 from .serve import DEFAULT_PORT, serve
-from .skill_gate import render_gate
+from .skill_gate import check_gate, format_gate_check, gate_check_payload, render_gate
 from .skills import (diff_skill, render_skill, skill_diff_payload,
                      write_skill)
 from .stats import format_stats, stats_payload
@@ -37,17 +37,30 @@ def cmd_skill(out_path: str | None = None,
               diff_path: str | None = None,
               fail: bool = False, as_json: bool = False,
               gate: bool = False, drift: list | None = None,
-              no_drift: bool = False) -> None:
+              no_drift: bool = False, check: bool = False) -> None:
     if (drift or no_drift) and not gate:
         print("--drift/--no-drift only work with --gate")
         sys.exit(1)
+    if check and not gate:
+        print("--check only works with --gate")
+        sys.exit(1)
     if gate:
-        if out_path or diff_path or fail or as_json:
-            print("--gate cannot combine with --out/--diff/--fail/--json")
+        if out_path or diff_path or (not check and (fail or as_json)):
+            print("--gate cannot combine with --out/--diff"
+                  + ("" if check else "/--fail/--json"))
             sys.exit(1)
         if drift and no_drift:
             print("--drift and --no-drift cannot combine")
             sys.exit(1)
+        if check:
+            result = check_gate([] if no_drift else drift)
+            if as_json:
+                print(json.dumps(gate_check_payload(result)))
+            else:
+                print(format_gate_check(result), end="")
+            if not result["ok"]:
+                sys.exit(1)
+            return
         print(render_gate([] if no_drift else drift), end="")
         return
     if diff_path:
@@ -487,10 +500,10 @@ def main(argv: list[str] | None = None) -> None:
                     help="compare an installed SKILL.md against the "
                     "fresh export and report drift (read-only)")
     pc.add_argument("--fail", action="store_true",
-                    help="with --diff, exit 1 when the installed "
+                    help="with --diff or --gate --check, exit 1 when the installed "
                     "skill has drifted (for CI)")
     pc.add_argument("--json", action="store_true",
-                    help="with --diff, print the drift report as JSON")
+                    help="with --diff or --gate --check, print the report as JSON")
     pc.add_argument("--gate", action="store_true",
                     help="print a ready-to-paste CI workflow and "
                     "pre-commit hook that fail on a stale vendored "
@@ -502,6 +515,10 @@ def main(argv: list[str] | None = None) -> None:
     pc.add_argument("--no-drift", action="store_true",
                     help="with --gate, print the gate with no drift "
                     "check")
+    pc.add_argument("--check", action="store_true",
+                    help="with --gate, run the gate locally now "
+                    "instead of printing it; exits 1 when a guarded "
+                    "copy is stale or missing (--json for dashboards)")
 
     pc = sub.add_parser("check", help="re-answer a saved question set, "
                         "flag answers that moved")
@@ -551,7 +568,7 @@ def main(argv: list[str] | None = None) -> None:
         cmd_diff(args.index_a, args.index_b, args.json)
     elif args.cmd == "skill":
         cmd_skill(args.out, args.diff, args.fail, args.json,
-                  args.gate, args.drift, args.no_drift)
+                  args.gate, args.drift, args.no_drift, args.check)
 
 
 if __name__ == "__main__":
