@@ -8,9 +8,10 @@ skill copy against the fresh export and fail when it goes stale.
 
 from __future__ import annotations
 
+import os
 import shlex
 
-from .skills import diff_skill, skill_diff_payload
+from .skills import diff_skill, render_skill, skill_diff_payload
 
 # Where `tinyrag skill --out skills/` installs the copy a repo vendors.
 DEFAULT_DRIFT_PATHS = ["skills/tinyrag/SKILL.md"]
@@ -106,11 +107,13 @@ def check_gate(drift=None):
         try:
             result = diff_skill(path)
             result["error"] = None
-        except FileNotFoundError:
+        except OSError as exc:
             result = {"path": path, "installed_version": None,
                       "current_version": None, "added": [],
                       "removed": [], "changed": [], "drifted": True,
-                      "error": "no such file"}
+                      "error": ("no such file"
+                                if isinstance(exc, FileNotFoundError)
+                                else str(exc))}
         results.append(result)
     drifted = [r["path"] for r in results if r["drifted"]]
     return {"paths": paths, "results": results,
@@ -127,8 +130,12 @@ def gate_check_payload(result):
             "changed": [], "drifted": True}
         entry["error"] = r["error"]
         copies.append(entry)
-    return {"ok": result["ok"], "paths": result["paths"],
-            "drifted": result["drifted"], "copies": copies}
+    payload = {"ok": result["ok"], "paths": result["paths"],
+               "drifted": result["drifted"], "copies": copies}
+    if "fixed" in result:
+        payload["fixed"] = result["fixed"]
+        payload["fix_errors"] = result["fix_errors"]
+    return payload
 
 
 def format_gate_check(result):
@@ -139,7 +146,9 @@ def format_gate_check(result):
     lines = []
     for r in result["results"]:
         if r["error"] is not None:
-            lines.append(f"missing: {r['path']} — no such file")
+            kind = ("missing" if r["error"] == "no such file"
+                    else "unreadable")
+            lines.append(f"{kind}: {r['path']} — {r['error']}")
         elif r["drifted"]:
             installed = r["installed_version"] or "unstamped"
             sections = (len(r["added"]) + len(r["removed"])
@@ -157,4 +166,60 @@ def format_gate_check(result):
         lines.append(
             "Gate: FAIL — re-export with `tinyrag skill --out DIR`, "
             "then commit the refreshed copy.")
+    return "\n".join(lines) + "\n"
+
+
+def fix_gate(drift=None):
+    """Re-export every stale or missing guarded copy in place.
+
+    check_gate() names the drift; this closes the loop: each drifted
+    copy is overwritten with the fresh export at its exact guarded
+    path (parent folders created), then the gate re-runs so the
+    verdict describes the state after the fix, never before it.
+    A copy that cannot be written (e.g. the path is a folder) is
+    reported in fix_errors and keeps the gate failing — never a
+    crash, never a silent skip. In-sync copies are not touched.
+    """
+    before = check_gate(drift)
+    fresh = render_skill()
+    fixed, fix_errors = [], []
+    for path in before["drifted"]:
+        try:
+            parent = os.path.dirname(os.path.abspath(path))
+            os.makedirs(parent, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(fresh)
+            fixed.append(path)
+        except OSError as exc:
+            fix_errors.append({"path": path, "error": str(exc)})
+    after = check_gate(before["paths"])
+    after["fixed"] = fixed
+    after["fix_errors"] = fix_errors
+    return after
+
+
+def format_gate_fix(result):
+    """Human report for a fix_gate() result, one line per copy."""
+    if not result["paths"]:
+        return ("No drift paths configured — nothing to fix.\n"
+                "Gate: PASS (nothing guarded)\n")
+    errors = {e["path"]: e["error"] for e in result["fix_errors"]}
+    lines = []
+    for r in result["results"]:
+        path = r["path"]
+        if path in errors:
+            lines.append(f"could not fix: {path} — {errors[path]}")
+        elif path in result["fixed"]:
+            lines.append(
+                f"fixed: {path} (re-exported {r['current_version']})")
+        elif r["drifted"]:
+            lines.append(f"drifted: {path} — still stale after fix")
+        else:
+            lines.append(f"in sync: {path} ({r['current_version']})")
+    if result["ok"]:
+        lines.append("Gate: PASS — every guarded copy is in sync. "
+                     "Commit the refreshed copies.")
+    else:
+        lines.append("Gate: FAIL — a guarded copy could not be "
+                     "refreshed; fix the error above, then re-run.")
     return "\n".join(lines) + "\n"
