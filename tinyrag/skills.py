@@ -202,7 +202,9 @@ def _rules_section():
         "paste workflow and pre-commit hook that run that check on "
         "the vendored copy, and `tinyrag skill --gate --check` runs "
         "the same gate locally, right now, exiting 1 when a guarded "
-        "copy is stale or missing.\n"
+        "copy is stale or missing, and `tinyrag skill --gate "
+        "--check --fix` re-exports stale or missing guarded copies "
+        "in place, then re-checks.\n"
     )
 
 
@@ -280,6 +282,7 @@ def render_skill(name=SKILL_NAME):
         "tinyrag skill --diff ~/.claude/skills/tinyrag/SKILL.md --fail\n"
         "tinyrag skill --gate                    # CI + pre-commit drift gate\n"
         "tinyrag skill --gate --check            # run that gate locally now\n"
+        "tinyrag skill --gate --check --fix      # refresh stale copies in place\n"
         "```\n"
     )
     return frontmatter + body
