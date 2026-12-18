@@ -23,7 +23,9 @@ from .refresh import format_refresh, refresh_index, scan_folder
 from .retriever import retrieve
 from .search import format_search, search_payload
 from .serve import DEFAULT_PORT, serve
-from .skill_gate import check_gate, format_gate_check, gate_check_payload, render_gate
+from .skill_gate import (check_gate, fix_gate, format_gate_check,
+                         format_gate_fix, gate_check_payload,
+                         render_gate)
 from .skills import (diff_skill, render_skill, skill_diff_payload,
                      write_skill)
 from .stats import format_stats, stats_payload
@@ -37,12 +39,16 @@ def cmd_skill(out_path: str | None = None,
               diff_path: str | None = None,
               fail: bool = False, as_json: bool = False,
               gate: bool = False, drift: list | None = None,
-              no_drift: bool = False, check: bool = False) -> None:
+              no_drift: bool = False, check: bool = False,
+              fix: bool = False) -> None:
     if (drift or no_drift) and not gate:
         print("--drift/--no-drift only work with --gate")
         sys.exit(1)
     if check and not gate:
         print("--check only works with --gate")
+        sys.exit(1)
+    if fix and not (gate and check):
+        print("--fix only works with --gate --check")
         sys.exit(1)
     if gate:
         if out_path or diff_path or (not check and (fail or as_json)):
@@ -53,9 +59,12 @@ def cmd_skill(out_path: str | None = None,
             print("--drift and --no-drift cannot combine")
             sys.exit(1)
         if check:
-            result = check_gate([] if no_drift else drift)
+            paths = [] if no_drift else drift
+            result = fix_gate(paths) if fix else check_gate(paths)
             if as_json:
                 print(json.dumps(gate_check_payload(result)))
+            elif fix:
+                print(format_gate_fix(result), end="")
             else:
                 print(format_gate_check(result), end="")
             if not result["ok"]:
@@ -515,6 +524,9 @@ def main(argv: list[str] | None = None) -> None:
     pc.add_argument("--no-drift", action="store_true",
                     help="with --gate, print the gate with no drift "
                     "check")
+    pc.add_argument("--fix", action="store_true",
+                    help="with --gate --check, re-export stale or "
+                    "missing guarded copies in place, then re-check")
     pc.add_argument("--check", action="store_true",
                     help="with --gate, run the gate locally now "
                     "instead of printing it; exits 1 when a guarded "
@@ -568,7 +580,8 @@ def main(argv: list[str] | None = None) -> None:
         cmd_diff(args.index_a, args.index_b, args.json)
     elif args.cmd == "skill":
         cmd_skill(args.out, args.diff, args.fail, args.json,
-                  args.gate, args.drift, args.no_drift, args.check)
+                  args.gate, args.drift, args.no_drift, args.check,
+                  args.fix)
 
 
 if __name__ == "__main__":
