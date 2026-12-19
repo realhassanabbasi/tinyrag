@@ -135,6 +135,9 @@ def gate_check_payload(result):
     if "fixed" in result:
         payload["fixed"] = result["fixed"]
         payload["fix_errors"] = result["fix_errors"]
+    if "would_fix" in result:
+        payload["would_fix"] = result["would_fix"]
+        payload["dry_run"] = True
     return payload
 
 
@@ -196,6 +199,33 @@ def fix_gate(drift=None):
     after["fixed"] = fixed
     after["fix_errors"] = fix_errors
     return after
+
+
+def preview_fix_gate(drift=None):
+    """What --fix would repair, without writing a byte.
+
+    The result describes the state as it stands — a stale or missing
+    copy still fails the gate — plus `would_fix`, the exact copies
+    `--fix` would re-export, so the repair can be reviewed before
+    anything on disk changes.
+    """
+    result = check_gate(drift)
+    result["would_fix"] = list(result["drifted"])
+    result["dry_run"] = True
+    return result
+
+
+def format_gate_preview(result):
+    """What --fix would repair, then the verdict as it stands."""
+    if not result["paths"]:
+        return ("No drift paths configured — nothing to fix.\n"
+                "Gate: PASS (nothing guarded)\n")
+    lines = [f"would fix: {path} (re-export the fresh skill)"
+             for path in result["would_fix"]]
+    if lines:
+        lines.append("Dry run — nothing written. Re-run without "
+                     "--dry-run to apply the fix.")
+    return "\n".join(lines + [format_gate_check(result).rstrip()]) + "\n"
 
 
 def format_gate_fix(result):
