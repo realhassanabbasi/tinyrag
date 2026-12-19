@@ -226,7 +226,7 @@ class TestAskSources(unittest.TestCase):
         self.assertIn("couldn't find anything", out)
 
     def test_version_is_1_20_0(self):
-        self.assertEqual(__version__, "1.22.0")
+        self.assertEqual(__version__, "1.23.0")
 
 
 class TestContext(unittest.TestCase):
@@ -2042,7 +2042,7 @@ class TestServe(unittest.TestCase):
             "ok": True,
             "indexes": [{"name": "index", "docs": 3, "chunks": 3}],
             "max_context": None,
-            "version": "1.22.0"})
+            "version": "1.23.0"})
 
     def test_post_ask_round_trip(self):
         status, payload = self._post(
@@ -2178,7 +2178,7 @@ class TestServeMulti(unittest.TestCase):
             "indexes": [{"name": "course", "docs": 3, "chunks": 3},
                         {"name": "plants", "docs": 1, "chunks": 1}],
             "max_context": None,
-            "version": "1.22.0"})
+            "version": "1.23.0"})
 
     def test_ask_routes_to_named_index(self):
         status, payload = self._post(
@@ -2352,7 +2352,7 @@ class TestServeBudget(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertEqual(payload["max_context"], 200)
-        self.assertEqual(payload["version"], "1.22.0")
+        self.assertEqual(payload["version"], "1.23.0")
 
     def test_post_ask_carries_context(self):
         status, payload = self._post(
@@ -3101,6 +3101,118 @@ class TestSkillGateFix(unittest.TestCase):
                       "--out", "d"],
                      ["skill", "--gate", "--check", "--fix",
                       "--diff", "x.md"]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    main(argv)
+            self.assertEqual(ctx.exception.code, 1)
+
+
+class TestSkillGateDryRun(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.fresh = os.path.join(self.tmp, "fresh.md")
+        with open(self.fresh, "w", encoding="utf-8") as fh:
+            fh.write(skills.render_skill())
+        self.stale = os.path.join(self.tmp, "stale.md")
+        with open(self.stale, "w", encoding="utf-8") as fh:
+            fh.write(skills.render_skill().replace(
+                "version: " + __version__, "version: 1.17.0"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_dry_run_names_stale_writes_nothing(self):
+        with open(self.stale, encoding="utf-8") as fh:
+            before = fh.read()
+        result = skill_gate.preview_fix_gate([self.stale])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["would_fix"], [self.stale])
+        self.assertTrue(result["dry_run"])
+        with open(self.stale, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_dry_run_missing_creates_nothing(self):
+        missing = os.path.join(self.tmp, "skills", "tinyrag",
+                               "SKILL.md")
+        result = skill_gate.preview_fix_gate([missing])
+        self.assertEqual(result["would_fix"], [missing])
+        self.assertFalse(os.path.exists(missing))
+
+    def test_dry_run_fresh_copy_passes(self):
+        before = os.path.getmtime(self.fresh)
+        result = skill_gate.preview_fix_gate([self.fresh])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["would_fix"], [])
+        self.assertEqual(os.path.getmtime(self.fresh), before)
+
+    def test_dry_run_mixed_only_names_drifted(self):
+        result = skill_gate.preview_fix_gate(
+            [self.fresh, self.stale])
+        self.assertEqual(result["would_fix"], [self.stale])
+        out = skill_gate.format_gate_preview(result)
+        self.assertIn("would fix: " + self.stale, out)
+        self.assertIn("nothing written", out)
+        self.assertIn("Gate: FAIL", out)
+
+    def test_dry_run_empty_guards_nothing(self):
+        result = skill_gate.preview_fix_gate([])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["would_fix"], [])
+        self.assertIn("nothing to fix",
+                      skill_gate.format_gate_preview(result))
+
+    def test_dry_run_unwritable_named_not_crash(self):
+        folder = os.path.join(self.tmp, "a-folder")
+        os.makedirs(folder)
+        result = skill_gate.preview_fix_gate([folder])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["would_fix"], [folder])
+
+    def test_dry_run_payload_names_would_fix(self):
+        payload = skill_gate.gate_check_payload(
+            skill_gate.preview_fix_gate([self.stale]))
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["would_fix"], [self.stale])
+        self.assertTrue(payload["dry_run"])
+        self.assertNotIn("fixed", payload)
+
+    def test_dry_run_bad_drift_raises(self):
+        with self.assertRaises(ValueError):
+            skill_gate.preview_fix_gate("skills/tinyrag/SKILL.md")
+
+    def test_exported_skill_documents_dry_run(self):
+        self.assertIn("--dry-run", skills.render_skill())
+        self.assertIn("preview", skills.render_skill())
+
+    def test_cli_dry_run_previews_and_fails_gate(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["skill", "--gate", "--check", "--fix",
+                      "--dry-run", "--drift", self.stale])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("would fix: " + self.stale, buf.getvalue())
+        self.assertTrue(
+            skills.diff_skill(self.stale)["drifted"])
+
+    def test_cli_dry_run_json(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit):
+                main(["skill", "--gate", "--check", "--fix",
+                      "--dry-run", "--drift", self.stale,
+                      "--json"])
+        payload = json.loads(buf.getvalue())
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["would_fix"], [self.stale])
+        self.assertTrue(payload["dry_run"])
+
+    def test_cli_dry_run_conflicts_exit_1(self):
+        for argv in (["skill", "--dry-run"],
+                     ["skill", "--gate", "--check", "--dry-run"],
+                     ["skill", "--gate", "--fix", "--dry-run"],
+                     ["skill", "--gate", "--check", "--fix",
+                      "--dry-run", "--out", "d"]):
             with contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaises(SystemExit) as ctx:
                     main(argv)
