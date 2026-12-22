@@ -206,7 +206,9 @@ def _rules_section():
         "--check --fix` re-exports stale or missing guarded copies "
         "in place, then re-checks — add `--dry-run` to preview "
         "that repair first: every copy `--fix` would re-export is "
-        "named, nothing is written.\n"
+        "named, nothing is written. Add `--backup` to keep each "
+        "overwritten copy as `<path>.bak` first, so hand edits "
+        "survive the repair.\n"
     )
 
 
@@ -286,6 +288,7 @@ def render_skill(name=SKILL_NAME):
         "tinyrag skill --gate --check            # run that gate locally now\n"
         "tinyrag skill --gate --check --fix      # refresh stale copies in place\n"
         "tinyrag skill --gate --check --fix --dry-run  # preview that fix\n"
+        "tinyrag skill --gate --check --fix --backup   # keep .bak copies\n"
         "```\n"
     )
     return frontmatter + body
