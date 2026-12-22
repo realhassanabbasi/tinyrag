@@ -226,7 +226,7 @@ class TestAskSources(unittest.TestCase):
         self.assertIn("couldn't find anything", out)
 
     def test_version_is_1_20_0(self):
-        self.assertEqual(__version__, "1.23.0")
+        self.assertEqual(__version__, "1.24.0")
 
 
 class TestContext(unittest.TestCase):
@@ -2042,7 +2042,7 @@ class TestServe(unittest.TestCase):
             "ok": True,
             "indexes": [{"name": "index", "docs": 3, "chunks": 3}],
             "max_context": None,
-            "version": "1.23.0"})
+            "version": "1.24.0"})
 
     def test_post_ask_round_trip(self):
         status, payload = self._post(
@@ -2178,7 +2178,7 @@ class TestServeMulti(unittest.TestCase):
             "indexes": [{"name": "course", "docs": 3, "chunks": 3},
                         {"name": "plants", "docs": 1, "chunks": 1}],
             "max_context": None,
-            "version": "1.23.0"})
+            "version": "1.24.0"})
 
     def test_ask_routes_to_named_index(self):
         status, payload = self._post(
@@ -2352,7 +2352,7 @@ class TestServeBudget(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertEqual(payload["max_context"], 200)
-        self.assertEqual(payload["version"], "1.23.0")
+        self.assertEqual(payload["version"], "1.24.0")
 
     def test_post_ask_carries_context(self):
         status, payload = self._post(
@@ -3213,6 +3213,151 @@ class TestSkillGateDryRun(unittest.TestCase):
                      ["skill", "--gate", "--fix", "--dry-run"],
                      ["skill", "--gate", "--check", "--fix",
                       "--dry-run", "--out", "d"]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    main(argv)
+            self.assertEqual(ctx.exception.code, 1)
+
+
+
+class TestSkillGateBackup(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.fresh = os.path.join(self.tmp, "fresh.md")
+        with open(self.fresh, "w", encoding="utf-8") as fh:
+            fh.write(skills.render_skill())
+        self.stale = os.path.join(self.tmp, "stale.md")
+        with open(self.stale, "w", encoding="utf-8") as fh:
+            fh.write(skills.render_skill().replace(
+                "version: " + __version__, "version: 1.17.0")
+                + "\nHand edit: keep me.\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_backup_keeps_overwritten_copy_byte_for_byte(self):
+        with open(self.stale, "rb") as fh:
+            before = fh.read()
+        result = skill_gate.fix_gate([self.stale], backup=True)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["backups"], [self.stale + ".bak"])
+        with open(self.stale + ".bak", "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        self.assertFalse(skills.diff_skill(self.stale)["drifted"])
+        self.assertIn("backup kept: " + self.stale + ".bak",
+                      skill_gate.format_gate_fix(result))
+
+    def test_backup_missing_copy_gets_none(self):
+        missing = os.path.join(self.tmp, "skills", "tinyrag",
+                               "SKILL.md")
+        result = skill_gate.fix_gate([missing], backup=True)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["backups"], [])
+        self.assertFalse(os.path.exists(missing + ".bak"))
+
+    def test_backup_fresh_copy_untouched_no_bak(self):
+        before = os.path.getmtime(self.fresh)
+        result = skill_gate.fix_gate([self.fresh], backup=True)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["backups"], [])
+        self.assertFalse(os.path.exists(self.fresh + ".bak"))
+        self.assertEqual(os.path.getmtime(self.fresh), before)
+
+    def test_default_fix_writes_no_bak_and_payload_unchanged(self):
+        result = skill_gate.fix_gate([self.stale])
+        self.assertTrue(result["ok"])
+        self.assertNotIn("backups", result)
+        self.assertFalse(os.path.exists(self.stale + ".bak"))
+        payload = skill_gate.gate_check_payload(result)
+        self.assertNotIn("backups", payload)
+
+    def test_backup_non_utf8_copy_is_drift_not_crash(self):
+        bad = os.path.join(self.tmp, "bad.md")
+        with open(bad, "wb") as fh:
+            fh.write(b"\xff\xfe not utf-8 \x80")
+        checked = skill_gate.check_gate([bad])
+        self.assertFalse(checked["ok"])
+        self.assertEqual(checked["results"][0]["error"],
+                         "not valid UTF-8 text")
+        result = skill_gate.fix_gate([bad], backup=True)
+        self.assertTrue(result["ok"])
+        with open(bad + ".bak", "rb") as fh:
+            self.assertEqual(fh.read(), b"\xff\xfe not utf-8 \x80")
+
+    def test_unwritable_backup_leaves_original_alone(self):
+        os.makedirs(self.stale + ".bak")
+        with open(self.stale, encoding="utf-8") as fh:
+            before = fh.read()
+        result = skill_gate.fix_gate([self.stale], backup=True)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["fixed"], [])
+        self.assertEqual(len(result["fix_errors"]), 1)
+        with open(self.stale, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_backup_payload_names_backups(self):
+        payload = skill_gate.gate_check_payload(
+            skill_gate.fix_gate([self.stale], backup=True))
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["backups"], [self.stale + ".bak"])
+
+    def test_dry_run_backup_previews_and_writes_nothing(self):
+        missing = os.path.join(self.tmp, "gone.md")
+        result = skill_gate.preview_fix_gate(
+            [self.stale, missing], backup=True)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["would_backup"],
+                         [self.stale + ".bak"])
+        self.assertFalse(os.path.exists(self.stale + ".bak"))
+        out = skill_gate.format_gate_preview(result)
+        self.assertIn("would keep backup: " + self.stale + ".bak",
+                      out)
+        payload = skill_gate.gate_check_payload(result)
+        self.assertEqual(payload["would_backup"],
+                         [self.stale + ".bak"])
+
+    def test_exported_skill_documents_backup(self):
+        self.assertIn("--backup", skills.render_skill())
+        self.assertIn(".bak", skills.render_skill())
+
+    def test_cli_backup_fix_text(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill", "--gate", "--check", "--fix",
+                  "--backup", "--drift", self.stale])
+        self.assertIn("backup kept: " + self.stale + ".bak",
+                      buf.getvalue())
+        self.assertIn("Gate: PASS", buf.getvalue())
+        self.assertTrue(os.path.exists(self.stale + ".bak"))
+
+    def test_cli_backup_json(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill", "--gate", "--check", "--fix",
+                  "--backup", "--drift", self.stale, "--json"])
+        payload = json.loads(buf.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["backups"], [self.stale + ".bak"])
+
+    def test_cli_dry_run_backup_json_writes_nothing(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["skill", "--gate", "--check", "--fix",
+                      "--dry-run", "--backup", "--drift",
+                      self.stale, "--json"])
+        self.assertEqual(ctx.exception.code, 1)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["would_backup"],
+                         [self.stale + ".bak"])
+        self.assertFalse(os.path.exists(self.stale + ".bak"))
+
+    def test_cli_backup_conflicts_exit_1(self):
+        for argv in (["skill", "--backup"],
+                     ["skill", "--gate", "--check", "--backup"],
+                     ["skill", "--gate", "--fix", "--backup"],
+                     ["skill", "--gate", "--check", "--fix",
+                      "--backup", "--out", "d"]):
             with contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaises(SystemExit) as ctx:
                     main(argv)
