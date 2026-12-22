@@ -107,12 +107,14 @@ def check_gate(drift=None):
         try:
             result = diff_skill(path)
             result["error"] = None
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             result = {"path": path, "installed_version": None,
                       "current_version": None, "added": [],
                       "removed": [], "changed": [], "drifted": True,
                       "error": ("no such file"
                                 if isinstance(exc, FileNotFoundError)
+                                else "not valid UTF-8 text"
+                                if isinstance(exc, UnicodeDecodeError)
                                 else str(exc))}
         results.append(result)
     drifted = [r["path"] for r in results if r["drifted"]]
@@ -138,6 +140,10 @@ def gate_check_payload(result):
     if "would_fix" in result:
         payload["would_fix"] = result["would_fix"]
         payload["dry_run"] = True
+    if "backups" in result:
+        payload["backups"] = result["backups"]
+    if "would_backup" in result:
+        payload["would_backup"] = result["would_backup"]
     return payload
 
 
@@ -172,7 +178,7 @@ def format_gate_check(result):
     return "\n".join(lines) + "\n"
 
 
-def fix_gate(drift=None):
+def fix_gate(drift=None, backup=False):
     """Re-export every stale or missing guarded copy in place.
 
     check_gate() names the drift; this closes the loop: each drifted
@@ -182,14 +188,25 @@ def fix_gate(drift=None):
     A copy that cannot be written (e.g. the path is a folder) is
     reported in fix_errors and keeps the gate failing — never a
     crash, never a silent skip. In-sync copies are not touched.
+    With backup, an existing copy is first copied byte-for-byte to
+    `<path>.bak`, so hand edits survive the repair; if that backup
+    cannot be written the original is left alone and the failure
+    lands in fix_errors. A missing copy gets no backup — there is
+    nothing to keep.
     """
     before = check_gate(drift)
     fresh = render_skill()
-    fixed, fix_errors = [], []
+    fixed, fix_errors, backups = [], [], []
     for path in before["drifted"]:
         try:
             parent = os.path.dirname(os.path.abspath(path))
             os.makedirs(parent, exist_ok=True)
+            if backup and os.path.isfile(path):
+                with open(path, "rb") as f:
+                    original = f.read()
+                with open(path + ".bak", "wb") as f:
+                    f.write(original)
+                backups.append(path + ".bak")
             with open(path, "w", encoding="utf-8") as f:
                 f.write(fresh)
             fixed.append(path)
@@ -198,10 +215,12 @@ def fix_gate(drift=None):
     after = check_gate(before["paths"])
     after["fixed"] = fixed
     after["fix_errors"] = fix_errors
+    if backup:
+        after["backups"] = backups
     return after
 
 
-def preview_fix_gate(drift=None):
+def preview_fix_gate(drift=None, backup=False):
     """What --fix would repair, without writing a byte.
 
     The result describes the state as it stands — a stale or missing
@@ -212,6 +231,10 @@ def preview_fix_gate(drift=None):
     result = check_gate(drift)
     result["would_fix"] = list(result["drifted"])
     result["dry_run"] = True
+    if backup:
+        result["would_backup"] = [path + ".bak"
+                                  for path in result["would_fix"]
+                                  if os.path.isfile(path)]
     return result
 
 
@@ -222,6 +245,8 @@ def format_gate_preview(result):
                 "Gate: PASS (nothing guarded)\n")
     lines = [f"would fix: {path} (re-export the fresh skill)"
              for path in result["would_fix"]]
+    lines += [f"would keep backup: {path}"
+              for path in result.get("would_backup", [])]
     if lines:
         lines.append("Dry run — nothing written. Re-run without "
                      "--dry-run to apply the fix.")
@@ -246,6 +271,8 @@ def format_gate_fix(result):
             lines.append(f"drifted: {path} — still stale after fix")
         else:
             lines.append(f"in sync: {path} ({r['current_version']})")
+    lines += [f"backup kept: {path}"
+              for path in result.get("backups", [])]
     if result["ok"]:
         lines.append("Gate: PASS — every guarded copy is in sync. "
                      "Commit the refreshed copies.")
