@@ -41,7 +41,8 @@ def cmd_skill(out_path: str | None = None,
               fail: bool = False, as_json: bool = False,
               gate: bool = False, drift: list | None = None,
               no_drift: bool = False, check: bool = False,
-              fix: bool = False, dry_run: bool = False) -> None:
+              fix: bool = False, dry_run: bool = False,
+              backup: bool = False) -> None:
     if (drift or no_drift) and not gate:
         print("--drift/--no-drift only work with --gate")
         sys.exit(1)
@@ -54,6 +55,9 @@ def cmd_skill(out_path: str | None = None,
     if dry_run and not (gate and check and fix):
         print("--dry-run only works with --gate --check --fix")
         sys.exit(1)
+    if backup and not (gate and check and fix):
+        print("--backup only works with --gate --check --fix")
+        sys.exit(1)
     if gate:
         if out_path or diff_path or (not check and (fail or as_json)):
             print("--gate cannot combine with --out/--diff"
@@ -65,9 +69,9 @@ def cmd_skill(out_path: str | None = None,
         if check:
             paths = [] if no_drift else drift
             if fix and dry_run:
-                result = preview_fix_gate(paths)
+                result = preview_fix_gate(paths, backup=backup)
             elif fix:
-                result = fix_gate(paths)
+                result = fix_gate(paths, backup=backup)
             else:
                 result = check_gate(paths)
             if as_json:
@@ -542,6 +546,10 @@ def main(argv: list[str] | None = None) -> None:
                     help="with --gate --check --fix, preview the "
                     "repair: name every copy --fix would re-export, "
                     "write nothing")
+    pc.add_argument("--backup", action="store_true",
+                    help="with --gate --check --fix, keep each "
+                    "overwritten copy as <path>.bak first "
+                    "(with --dry-run, preview the backups too)")
     pc.add_argument("--check", action="store_true",
                     help="with --gate, run the gate locally now "
                     "instead of printing it; exits 1 when a guarded "
@@ -596,7 +604,7 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "skill":
         cmd_skill(args.out, args.diff, args.fail, args.json,
                   args.gate, args.drift, args.no_drift, args.check,
-                  args.fix, args.dry_run)
+                  args.fix, args.dry_run, args.backup)
 
 
 if __name__ == "__main__":
