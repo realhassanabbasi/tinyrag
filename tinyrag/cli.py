@@ -25,8 +25,11 @@ from .search import format_search, search_payload
 from .serve import DEFAULT_PORT, serve
 from .skill_gate import (check_gate, fix_gate, format_gate_check,
                          format_gate_fix, format_gate_preview,
+                         format_gate_restore,
+                         format_gate_restore_preview,
                          gate_check_payload, preview_fix_gate,
-                         render_gate)
+                         preview_restore_gate, render_gate,
+                         restore_gate)
 from .skills import (diff_skill, render_skill, skill_diff_payload,
                      write_skill)
 from .stats import format_stats, stats_payload
@@ -42,7 +45,8 @@ def cmd_skill(out_path: str | None = None,
               gate: bool = False, drift: list | None = None,
               no_drift: bool = False, check: bool = False,
               fix: bool = False, dry_run: bool = False,
-              backup: bool = False) -> None:
+              backup: bool = False,
+              restore: bool = False) -> None:
     if (drift or no_drift) and not gate:
         print("--drift/--no-drift only work with --gate")
         sys.exit(1)
@@ -52,11 +56,19 @@ def cmd_skill(out_path: str | None = None,
     if fix and not (gate and check):
         print("--fix only works with --gate --check")
         sys.exit(1)
-    if dry_run and not (gate and check and fix):
-        print("--dry-run only works with --gate --check --fix")
+    if dry_run and not (gate and check and (fix or restore)):
+        print("--dry-run only works with --gate --check "
+              "--fix/--restore")
         sys.exit(1)
     if backup and not (gate and check and fix):
         print("--backup only works with --gate --check --fix")
+        sys.exit(1)
+    if restore and not (gate and check):
+        print("--restore only works with --gate --check")
+        sys.exit(1)
+    if restore and (fix or backup):
+        print("--restore cannot combine with --fix/--backup — "
+              "restore first, review, then fix")
         sys.exit(1)
     if gate:
         if out_path or diff_path or (not check and (fail or as_json)):
@@ -68,7 +80,11 @@ def cmd_skill(out_path: str | None = None,
             sys.exit(1)
         if check:
             paths = [] if no_drift else drift
-            if fix and dry_run:
+            if restore and dry_run:
+                result = preview_restore_gate(paths)
+            elif restore:
+                result = restore_gate(paths)
+            elif fix and dry_run:
                 result = preview_fix_gate(paths, backup=backup)
             elif fix:
                 result = fix_gate(paths, backup=backup)
@@ -76,13 +92,17 @@ def cmd_skill(out_path: str | None = None,
                 result = check_gate(paths)
             if as_json:
                 print(json.dumps(gate_check_payload(result)))
+            elif restore and dry_run:
+                print(format_gate_restore_preview(result), end="")
+            elif restore:
+                print(format_gate_restore(result), end="")
             elif dry_run:
                 print(format_gate_preview(result), end="")
             elif fix:
                 print(format_gate_fix(result), end="")
             else:
                 print(format_gate_check(result), end="")
-            if not result["ok"]:
+            if not result["ok"] or result.get("restore_errors"):
                 sys.exit(1)
             return
         print(render_gate([] if no_drift else drift), end="")
@@ -543,13 +563,18 @@ def main(argv: list[str] | None = None) -> None:
                     help="with --gate --check, re-export stale or "
                     "missing guarded copies in place, then re-check")
     pc.add_argument("--dry-run", action="store_true",
-                    help="with --gate --check --fix, preview the "
+                    help="with --gate --check --fix/--restore, preview the "
                     "repair: name every copy --fix would re-export, "
                     "write nothing")
     pc.add_argument("--backup", action="store_true",
                     help="with --gate --check --fix, keep each "
                     "overwritten copy as <path>.bak first "
                     "(with --dry-run, preview the backups too)")
+    pc.add_argument("--restore", action="store_true",
+                    help="with --gate --check, undo a --fix "
+                    "--backup: put each guarded copy back "
+                    "byte-for-byte from its <path>.bak (kept), "
+                    "then re-check; add --dry-run to preview")
     pc.add_argument("--check", action="store_true",
                     help="with --gate, run the gate locally now "
                     "instead of printing it; exits 1 when a guarded "
@@ -604,7 +629,8 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "skill":
         cmd_skill(args.out, args.diff, args.fail, args.json,
                   args.gate, args.drift, args.no_drift, args.check,
-                  args.fix, args.dry_run, args.backup)
+                  args.fix, args.dry_run, args.backup,
+                  args.restore)
 
 
 if __name__ == "__main__":
