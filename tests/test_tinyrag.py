@@ -226,7 +226,7 @@ class TestAskSources(unittest.TestCase):
         self.assertIn("couldn't find anything", out)
 
     def test_version_is_1_20_0(self):
-        self.assertEqual(__version__, "1.24.0")
+        self.assertEqual(__version__, "1.25.0")
 
 
 class TestContext(unittest.TestCase):
@@ -2042,7 +2042,7 @@ class TestServe(unittest.TestCase):
             "ok": True,
             "indexes": [{"name": "index", "docs": 3, "chunks": 3}],
             "max_context": None,
-            "version": "1.24.0"})
+            "version": "1.25.0"})
 
     def test_post_ask_round_trip(self):
         status, payload = self._post(
@@ -2178,7 +2178,7 @@ class TestServeMulti(unittest.TestCase):
             "indexes": [{"name": "course", "docs": 3, "chunks": 3},
                         {"name": "plants", "docs": 1, "chunks": 1}],
             "max_context": None,
-            "version": "1.24.0"})
+            "version": "1.25.0"})
 
     def test_ask_routes_to_named_index(self):
         status, payload = self._post(
@@ -2352,7 +2352,7 @@ class TestServeBudget(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertEqual(payload["max_context"], 200)
-        self.assertEqual(payload["version"], "1.24.0")
+        self.assertEqual(payload["version"], "1.25.0")
 
     def test_post_ask_carries_context(self):
         status, payload = self._post(
@@ -3362,6 +3362,145 @@ class TestSkillGateBackup(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx:
                     main(argv)
             self.assertEqual(ctx.exception.code, 1)
+
+
+class TestSkillGateRestore(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.copy = os.path.join(self.tmp, "SKILL.md")
+        with open(self.copy, "w", encoding="utf-8") as fh:
+            fh.write(skills.render_skill())
+        self.hand = (skills.render_skill().replace(
+            "version: " + __version__, "version: 1.24.0")
+            + "\nHand edit: keep me.\n")
+        with open(self.copy + ".bak", "w", encoding="utf-8") as fh:
+            fh.write(self.hand)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_restore_puts_backup_back_byte_for_byte_bak_kept(self):
+        result = skill_gate.restore_gate([self.copy])
+        self.assertEqual(result["restored"], [self.copy])
+        self.assertEqual(result["restore_errors"], [])
+        with open(self.copy, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), self.hand)
+        self.assertTrue(os.path.exists(self.copy + ".bak"))
+        # restored hand edit drifts — verdict says so honestly
+        self.assertFalse(result["ok"])
+        self.assertIn("restored: " + self.copy,
+                      skill_gate.format_gate_restore(result))
+
+    def test_restore_identical_copy_untouched(self):
+        with open(self.copy + ".bak", "w", encoding="utf-8") as fh:
+            fh.write(skills.render_skill())
+        before = os.path.getmtime(self.copy)
+        result = skill_gate.restore_gate([self.copy])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["restored"], [])
+        self.assertEqual(os.path.getmtime(self.copy), before)
+
+    def test_restore_missing_backup_is_error_not_crash(self):
+        os.remove(self.copy + ".bak")
+        result = skill_gate.restore_gate([self.copy])
+        self.assertEqual(result["restored"], [])
+        self.assertEqual(len(result["restore_errors"]), 1)
+        self.assertIn("no backup", result["restore_errors"][0]["error"])
+
+    def test_restore_missing_copy_recreated_with_parents(self):
+        gone = os.path.join(self.tmp, "a", "b", "SKILL.md")
+        os.makedirs(os.path.dirname(gone))
+        with open(gone + ".bak", "w", encoding="utf-8") as fh:
+            fh.write(self.hand)
+        result = skill_gate.restore_gate([gone])
+        self.assertEqual(result["restored"], [gone])
+        with open(gone, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), self.hand)
+
+    def test_restore_non_utf8_backup_exact_bytes(self):
+        with open(self.copy + ".bak", "wb") as fh:
+            fh.write(b"\xff\xfe hand bytes \x80")
+        result = skill_gate.restore_gate([self.copy])
+        self.assertEqual(result["restored"], [self.copy])
+        with open(self.copy, "rb") as fh:
+            self.assertEqual(fh.read(), b"\xff\xfe hand bytes \x80")
+
+    def test_restore_payload_and_plain_payload_clean(self):
+        payload = skill_gate.gate_check_payload(
+            skill_gate.restore_gate([self.copy]))
+        self.assertEqual(payload["restored"], [self.copy])
+        self.assertEqual(payload["restore_errors"], [])
+        plain = skill_gate.gate_check_payload(
+            skill_gate.check_gate([self.copy]))
+        self.assertNotIn("restored", plain)
+        self.assertNotIn("would_restore", plain)
+
+    def test_preview_restore_writes_nothing(self):
+        with open(self.copy, encoding="utf-8") as fh:
+            before = fh.read()
+        result = skill_gate.preview_restore_gate([self.copy])
+        self.assertEqual(result["would_restore"], [self.copy])
+        self.assertTrue(result["dry_run"])
+        with open(self.copy, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
+        out = skill_gate.format_gate_restore_preview(result)
+        self.assertIn("would restore: " + self.copy, out)
+        payload = skill_gate.gate_check_payload(result)
+        self.assertEqual(payload["would_restore"], [self.copy])
+        self.assertTrue(payload["dry_run"])
+
+    def test_preview_names_missing_backup_blocker(self):
+        os.remove(self.copy + ".bak")
+        result = skill_gate.preview_restore_gate([self.copy])
+        self.assertEqual(result["would_restore"], [])
+        self.assertEqual(len(result["restore_errors"]), 1)
+
+    def test_exported_skill_documents_restore(self):
+        self.assertIn("--restore", skills.render_skill())
+
+    def test_cli_restore_text_exits_1_on_restored_drift(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["skill", "--gate", "--check", "--restore",
+                      "--drift", self.copy])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("restored: " + self.copy, buf.getvalue())
+        self.assertIn("Gate: FAIL", buf.getvalue())
+
+    def test_cli_restore_dry_run_json_writes_nothing(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["skill", "--gate", "--check", "--restore",
+                  "--dry-run", "--drift", self.copy, "--json"])
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["would_restore"], [self.copy])
+        with open(self.copy, encoding="utf-8") as fh:
+            self.assertNotIn("Hand edit", fh.read())
+
+    def test_cli_restore_missing_backup_exits_1_even_on_pass(self):
+        os.remove(self.copy + ".bak")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["skill", "--gate", "--check", "--restore",
+                      "--drift", self.copy])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("could not restore", buf.getvalue())
+        self.assertIn("Gate: PASS", buf.getvalue())
+
+    def test_cli_restore_conflicts_exit_1(self):
+        for argv in (["skill", "--restore"],
+                     ["skill", "--gate", "--restore"],
+                     ["skill", "--gate", "--check", "--restore",
+                      "--fix"],
+                     ["skill", "--gate", "--check", "--restore",
+                      "--backup"],
+                     ["skill", "--gate", "--check", "--dry-run"]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    main(argv)
+            self.assertEqual(ctx.exception.code, 1, argv)
 
 
 if __name__ == "__main__":
