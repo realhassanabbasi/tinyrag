@@ -208,7 +208,10 @@ def _rules_section():
         "that repair first: every copy `--fix` would re-export is "
         "named, nothing is written. Add `--backup` to keep each "
         "overwritten copy as `<path>.bak` first, so hand edits "
-        "survive the repair.\n"
+        "survive the repair, and `tinyrag skill --gate --check "
+        "--restore` undoes that repair byte-for-byte from each "
+        "`.bak` (kept, preview with `--dry-run`) — a restored "
+        "hand edit will drift again, and the gate says so.\n"
     )
 
 
@@ -289,6 +292,7 @@ def render_skill(name=SKILL_NAME):
         "tinyrag skill --gate --check --fix      # refresh stale copies in place\n"
         "tinyrag skill --gate --check --fix --dry-run  # preview that fix\n"
         "tinyrag skill --gate --check --fix --backup   # keep .bak copies\n"
+        "tinyrag skill --gate --check --restore        # undo from .bak\n"
         "```\n"
     )
     return frontmatter + body
