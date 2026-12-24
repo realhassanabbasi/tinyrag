@@ -144,6 +144,13 @@ def gate_check_payload(result):
         payload["backups"] = result["backups"]
     if "would_backup" in result:
         payload["would_backup"] = result["would_backup"]
+    if "restored" in result:
+        payload["restored"] = result["restored"]
+        payload["restore_errors"] = result["restore_errors"]
+    if "would_restore" in result:
+        payload["would_restore"] = result["would_restore"]
+        payload["restore_errors"] = result["restore_errors"]
+        payload["dry_run"] = True
     return payload
 
 
@@ -279,4 +286,125 @@ def format_gate_fix(result):
     else:
         lines.append("Gate: FAIL — a guarded copy could not be "
                      "refreshed; fix the error above, then re-run.")
+    return "\n".join(lines) + "\n"
+
+
+def _restore_one(path):
+    """Bytes to put back at path, or None if already identical.
+
+    Raises OSError with a plain message when there is no usable
+    backup — restoring from nothing must never guess.
+    """
+    backup = path + ".bak"
+    try:
+        with open(backup, "rb") as f:
+            saved = f.read()
+    except FileNotFoundError:
+        raise OSError(
+            f"no backup at {backup} to restore from "
+            "(run --fix --backup first)")
+    try:
+        with open(path, "rb") as f:
+            if f.read() == saved:
+                return None
+    except FileNotFoundError:
+        pass
+    return saved
+
+
+def restore_drift(paths):
+    """Put each guarded copy back byte-for-byte from `<path>.bak`.
+
+    The undo for --fix --backup: the backup is kept (not deleted),
+    so the restore can be repeated or inspected. A copy already
+    identical to its backup is left untouched, mtime included. A
+    missing backup or an unwritable copy lands in restore_errors,
+    never a crash. Returns (restored, restore_errors).
+    """
+    restored, restore_errors = [], []
+    for path in paths:
+        try:
+            saved = _restore_one(path)
+            if saved is None:
+                continue
+            parent = os.path.dirname(os.path.abspath(path))
+            os.makedirs(parent, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(saved)
+        except OSError as exc:
+            restore_errors.append({"path": path, "error": str(exc)})
+            continue
+        restored.append(path)
+    return restored, restore_errors
+
+
+def restore_gate(drift=None):
+    """Restore every guarded copy from its .bak, then re-run the gate.
+
+    The verdict describes the state after the restore: a restored
+    hand edit usually drifts from the fresh export, so Gate: FAIL
+    after a successful restore is honest, not a bug.
+    """
+    paths = []
+    for path in _validate(drift):
+        if path not in paths:
+            paths.append(path)
+    restored, restore_errors = restore_drift(paths)
+    after = check_gate(paths)
+    after["restored"] = restored
+    after["restore_errors"] = restore_errors
+    return after
+
+
+def preview_restore_gate(drift=None):
+    """What --restore would put back, without writing a byte.
+
+    `would_restore` names every copy whose .bak differs from it;
+    copies with no usable backup land in restore_errors so the
+    preview names the same blockers the real restore would hit.
+    """
+    result = check_gate(drift)
+    would_restore, restore_errors = [], []
+    for path in result["paths"]:
+        try:
+            if _restore_one(path) is not None:
+                would_restore.append(path)
+        except OSError as exc:
+            restore_errors.append({"path": path, "error": str(exc)})
+    result["would_restore"] = would_restore
+    result["restore_errors"] = restore_errors
+    result["dry_run"] = True
+    return result
+
+
+def format_gate_restore(result):
+    """Human report for a restore_gate() result, one line per copy."""
+    if not result["paths"]:
+        return ("No drift paths configured — nothing to restore.\n"
+                "Gate: PASS (nothing guarded)\n")
+    errors = {e["path"]: e["error"] for e in result["restore_errors"]}
+    lines = [f"restored: {path} (from {path}.bak, kept)"
+             for path in result["restored"]]
+    lines += [f"could not restore: {path} — {errors[path]}"
+              for path in errors]
+    if not lines:
+        lines.append("nothing to restore — every guarded copy "
+                     "already matches its backup.")
+    lines.append(format_gate_check(result).rstrip())
+    return "\n".join(lines) + "\n"
+
+
+def format_gate_restore_preview(result):
+    """What --restore would put back, then the verdict as it stands."""
+    if not result["paths"]:
+        return ("No drift paths configured — nothing to restore.\n"
+                "Gate: PASS (nothing guarded)\n")
+    lines = [f"would restore: {path} (from {path}.bak)"
+             for path in result["would_restore"]]
+    lines += [f"could not restore: {e['path']} — {e['error']}"
+              for e in result["restore_errors"]]
+    if lines:
+        lines.append("Dry run — nothing written. Re-run without "
+                     "--dry-run to apply the restore.")
+    lines.append(format_gate_check(result).rstrip())
     return "\n".join(lines) + "\n"
