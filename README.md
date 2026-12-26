@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-290%20passing-brightgreen?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-303%20passing-brightgreen?style=flat-square)
 ![Deps](https://img.shields.io/badge/dependencies-zero-blue?style=flat-square)
 [![Live demo](https://img.shields.io/badge/demo-live%20showcase-0D9488?style=flat-square)](https://realhassanabbasi.github.io/tinyrag/)
 
@@ -21,6 +21,7 @@ TinyRAG is a minimal Retrieval-Augmented Generation pipeline built **from scratc
 - **Context budget** — `ask --max-context N` caps the context the answer is drawn from to N characters: whole chunks while they fit, then the best sentences of the next chunk (scored the same way the answerer scores them), the rest dropped — with `--show-context` printing the exact fitted context and a report of what was kept, trimmed, and dropped; `--json` carries the same as a `context` object. `serve --max-context N` applies the same budget in the browser: the page shows the context line under every answer and `/ask` carries the same `context` object; `ask-batch --max-context N` applies it to every question in a set, each answer carrying its own `context`; `check --max-context N` and `compare --max-context N` apply it to the regression check and the two-index comparison, so the guard rails judge the answers the budget actually gives
 - **Incremental refresh** — `refresh` re-indexes only added/edited files, drops deleted ones, and leaves unchanged files alone (signature = mtime + size)
 - **Index stats** — `stats` shows documents, chunks, vocabulary size, per-document word counts, and the most common terms, read straight from the saved index; `--json` prints the same numbers for scripts
+- **Lint the source files** — `lint PATH...` scores each knowledge-base file 0–100 on retrievability (substance, vocabulary, structure, sentences, uniqueness — five checks, 20 each, using the real tokenizer/chunker) before you index it; empty, stub, and exact-duplicate files fail with the weakest check named, `--min N` moves the bar (default 70), `--json` for dashboards, exit 1 below the bar for CI
 - **Regression check** — `check` re-answers a saved question set after a refresh and flags answers that moved to a different document (or vanished); `--record` builds the baseline, `--fail-on-change` exits 1 for CI; `--max-context N` records and checks under the same budget `ask` uses, so the check guards the answers the budget actually gives
 - **Search the index** — `search` lists the chunks that mention a word or phrase (doc, chunk, score, excerpt) using the same retriever `ask` uses, so search results always agree with what `ask` would cite; `-k` caps the matches, `--json` prints them for scripts
 - **Answer a whole question set** — `ask-batch` runs every question in a `check` file through the same `ask` pipeline and prints the answers with sources, or writes them as a Markdown FAQ with `-o`; `--max-context N` caps the context each answer is drawn from, with a context line under every answer; `--json` prints them for scripts
@@ -53,6 +54,9 @@ tinyrag stats
 
 # find the chunks that mention a word, before you ask
 tinyrag search "backpropagation"
+
+# score the source files before indexing — exit 1 below the bar
+tinyrag lint ./my-notes
 
 # guard the answers: record a baseline, then check after every refresh
 tinyrag check questions.json --record
@@ -335,6 +339,38 @@ scripts, `--json` prints the same payload (`documents`, `chunks`,
 `top_terms`, `has_data`) as pure JSON. With no index file it says
 `no index found — run tinyrag index <folder> first`; an empty index
 says so too instead of printing zeros as if they meant something.
+
+## 🧹 Lint the source files
+
+`check` guards the answers after indexing; `lint` guards the files
+before it. Each `.md`/`.txt` file (folders walked recursively, hidden
+folders skipped) is scored 0–100 on five retrievability checks —
+substance, vocabulary, structure, sentences, uniqueness, 20 points
+each — using the real tokenizer and chunker, so a low score means
+retrieval really would struggle with that file. Exact duplicates
+(same normalized content) fail every copy after the first. Real
+output:
+
+```bash
+$ tinyrag lint kb
+Linting 3 document file(s), minimum 70/100
+  PASS  kb/refunds-copy.md  88/100 (117 words, 1 chunk(s))
+  FAIL  kb/refunds.md  88/100  weakest: substance 12/20
+        • Only 117 word(s) — thin documents retrieve poorly; add real content (200+ words scores full).
+        • Only 62 distinct content term(s) — questions can only match words that are here (80+ scores full).
+        • Exact duplicate of kb/refunds-copy.md — index one copy.
+  FAIL  kb/stub.md  41/100  weakest: substance 0/20
+        • Only 4 word(s) — thin documents retrieve poorly; add real content (200+ words scores full).
+        • Only 3 distinct content term(s) — questions can only match words that are here (80+ scores full).
+        • Little structure — headings and blank-line paragraphs give chunks topical boundaries.
+        • Sentences are fragments or walls — answers quote whole sentences, so write complete ones (5-40 words each).
+1/3 passed, average 72.3/100 — BELOW THE BAR
+# exit code 1 — wire it into CI before the index step
+```
+
+`--min N` moves the bar (default 70), `--json` prints the same report
+for dashboards, and a folder with no document files fails too — a
+gate that checks nothing must not pass silently.
 
 ## ✅ Regression check
 
@@ -1038,17 +1074,18 @@ output above is real, captured from the installed package.
 ## 🧪 Tests
 
 ```bash
-python -m unittest discover -s tests   # 290 tests, all passing
+python -m unittest discover -s tests   # 303 tests, all passing
 ```
 
-Covers: chunking boundaries and overlap, TF-IDF normalization and IDF weighting, cosine sanity, retrieval ranking, IDF-weighted answer picking, honest-miss behavior, index save/load roundtrip, context budget (whole-chunk fit, best-first trim in original order, no-term sentences dropped, chunk dropped when nothing fits, zero-score chunks ignored, budget validation, payload schema, format output, `ask --max-context`/`--show-context`/--json CLI incl. tiny-budget honest miss and huge-budget no-op), evidence rows (shape, zero-score drop, excerpt truncation, --sources/--json CLI, miss shows no evidence), refresh (no-change no-op, edited/added/deleted files, legacy-index rebuild, missing index/folder, --json report), stats (aggregates, per-doc rows, top terms by chunk count, empty index, largest doc, text/--json CLI, missing index), check (record fills expectations, steady on no change, changed after edit+refresh incl. honest miss, unrecorded never a failure, malformed JSON refused, text/--json CLI, --fail-on-change exit codes, missing file exits 1; check budget: rows agree with `ask --max-context` incl. the context object, tiny-budget change flagged honestly, record under a budget guards budgeted answers, bad budget raises/exits 1, text/--json/--record name the budget), search (known-term match, best-first across docs, no-overlap empty result, -k cap, agreement with ask evidence, text/--json CLI, no-match message, missing index), ask-batch (known-question answer, honest miss, counts math, agreement with ask, Markdown report, text/--json CLI, -o writes file, missing/malformed file exit 1; batch budget: rows agree with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, bad budget raises/exits 1, text/Markdown/--json carry the context line), compare (changed/same/moved/new-answer/lost-answer/still-missed, counts math, agreement with ask on both sides, Markdown report, text/--json CLI, -o writes file, missing index/file, malformed file exit 1; compare budget: rows agree with `ask --max-context` on both sides incl. both context objects, tiny-budget status flip to still-missed, bad budget raises/exits 1, text/Markdown/--json carry the context lines), merge (disjoint counts, answers from both sides, agreement with ask, IDF rebuilt over the merged corpus, exact duplicates skipped, conflict keeps first, meta merged, text/--json CLI, missing index, existing output refused without --force), diff (identical indexes, only-in-each-side, changed-doc chunk math incl. added/removed/changed ids, empty indexes, text/--json CLI, missing index, diff predicts merge conflicts), serve (browser answer agrees with the CLI, miss shape, page has the ask form and no external assets, GET / serves the page, /health schema, POST /ask round-trip incl. miss, empty-question and bad-JSON 400s, unknown-route 404, missing index message; multi-index: folder load skips junk, page has the picker, /health lists indexes, /ask routes by name, wrong-index miss, unknown/no-index 400s, payload names its index, --index-dir empty/missing/conflict messages; serve budget: browser answer with a budget agrees with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, /health reports the budget, page renders the context line, bad budget exits 1), skill export (frontmatter incl. version stamp, workflow/rules/commands/example sections, command table matches the real CLI parser exactly, worked example quotes a real ask incl. the budgeted context line, `skill --out` writes `DIR/tinyrag/SKILL.md`, CLI print; skill drift: in-sync, stale-version-only with no phantom section, missing stamp, changed/added/removed section named, missing file raises/exits 1, payload schema, CLI text/JSON/--fail; skill gate: default/custom/empty drift paths, quoted paths, bad drift refused, exported skill documents --gate, CLI --gate/--drift/--no-drift and conflict exits; gate check: fresh/stale/missing/empty/dedupe, payload schema, CLI pass/stale-exit-1/JSON/conflicts; gate fix: stale refreshed in place, missing copy + parents created, fresh copy untouched, mixed copies, unwritable path is an error not a crash, payload names fixed/errors, CLI fix/JSON/conflicts; gate-fix backup: byte-for-byte .bak incl. non-UTF-8, missing/fresh get none, default fix writes no .bak, unwritable backup leaves the original alone, payload/preview/CLI text+JSON name backups, conflicts exit 1; gate-fix restore: byte-for-byte incl. non-UTF-8 + .bak kept, identical untouched, missing .bak error, missing copy recreated, honest FAIL after restore, preview/CLI text+JSON, missing .bak exits 1 even on Gate: PASS, conflicts exit 1), and a full end-to-end run over the sample docs.
+Covers: chunking boundaries and overlap, TF-IDF normalization and IDF weighting, cosine sanity, retrieval ranking, IDF-weighted answer picking, honest-miss behavior, index save/load roundtrip, context budget (whole-chunk fit, best-first trim in original order, no-term sentences dropped, chunk dropped when nothing fits, zero-score chunks ignored, budget validation, payload schema, format output, `ask --max-context`/`--show-context`/--json CLI incl. tiny-budget honest miss and huge-budget no-op), evidence rows (shape, zero-score drop, excerpt truncation, --sources/--json CLI, miss shows no evidence), refresh (no-change no-op, edited/added/deleted files, legacy-index rebuild, missing index/folder, --json report), stats (aggregates, per-doc rows, top terms by chunk count, empty index, largest doc, text/--json CLI, missing index), lint (good doc passes, stub fails with weakest named, --min moves the bar, recursive/hidden/suffix rules, explicit-file + dedupe, missing path, empty + non-UTF-8, no-files not ok, bad minimum, exact duplicate fails second copy, repeated lines hurt uniqueness, CLI exit codes/JSON/missing path, exported skill teaches lint), check (record fills expectations, steady on no change, changed after edit+refresh incl. honest miss, unrecorded never a failure, malformed JSON refused, text/--json CLI, --fail-on-change exit codes, missing file exits 1; check budget: rows agree with `ask --max-context` incl. the context object, tiny-budget change flagged honestly, record under a budget guards budgeted answers, bad budget raises/exits 1, text/--json/--record name the budget), search (known-term match, best-first across docs, no-overlap empty result, -k cap, agreement with ask evidence, text/--json CLI, no-match message, missing index), ask-batch (known-question answer, honest miss, counts math, agreement with ask, Markdown report, text/--json CLI, -o writes file, missing/malformed file exit 1; batch budget: rows agree with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, bad budget raises/exits 1, text/Markdown/--json carry the context line), compare (changed/same/moved/new-answer/lost-answer/still-missed, counts math, agreement with ask on both sides, Markdown report, text/--json CLI, -o writes file, missing index/file, malformed file exit 1; compare budget: rows agree with `ask --max-context` on both sides incl. both context objects, tiny-budget status flip to still-missed, bad budget raises/exits 1, text/Markdown/--json carry the context lines), merge (disjoint counts, answers from both sides, agreement with ask, IDF rebuilt over the merged corpus, exact duplicates skipped, conflict keeps first, meta merged, text/--json CLI, missing index, existing output refused without --force), diff (identical indexes, only-in-each-side, changed-doc chunk math incl. added/removed/changed ids, empty indexes, text/--json CLI, missing index, diff predicts merge conflicts), serve (browser answer agrees with the CLI, miss shape, page has the ask form and no external assets, GET / serves the page, /health schema, POST /ask round-trip incl. miss, empty-question and bad-JSON 400s, unknown-route 404, missing index message; multi-index: folder load skips junk, page has the picker, /health lists indexes, /ask routes by name, wrong-index miss, unknown/no-index 400s, payload names its index, --index-dir empty/missing/conflict messages; serve budget: browser answer with a budget agrees with `ask --max-context` incl. the context object, tiny-budget honest miss, huge-budget no-op, /health reports the budget, page renders the context line, bad budget exits 1), skill export (frontmatter incl. version stamp, workflow/rules/commands/example sections, command table matches the real CLI parser exactly, worked example quotes a real ask incl. the budgeted context line, `skill --out` writes `DIR/tinyrag/SKILL.md`, CLI print; skill drift: in-sync, stale-version-only with no phantom section, missing stamp, changed/added/removed section named, missing file raises/exits 1, payload schema, CLI text/JSON/--fail; skill gate: default/custom/empty drift paths, quoted paths, bad drift refused, exported skill documents --gate, CLI --gate/--drift/--no-drift and conflict exits; gate check: fresh/stale/missing/empty/dedupe, payload schema, CLI pass/stale-exit-1/JSON/conflicts; gate fix: stale refreshed in place, missing copy + parents created, fresh copy untouched, mixed copies, unwritable path is an error not a crash, payload names fixed/errors, CLI fix/JSON/conflicts; gate-fix backup: byte-for-byte .bak incl. non-UTF-8, missing/fresh get none, default fix writes no .bak, unwritable backup leaves the original alone, payload/preview/CLI text+JSON name backups, conflicts exit 1; gate-fix restore: byte-for-byte incl. non-UTF-8 + .bak kept, identical untouched, missing .bak error, missing copy recreated, honest FAIL after restore, preview/CLI text+JSON, missing .bak exits 1 even on Gate: PASS, conflicts exit 1), and a full end-to-end run over the sample docs.
 
 ## 📁 Project structure
 
 ```
 tinyrag/
 ├── tinyrag/
-│   ├── cli.py          # index / ask / refresh / stats / check / search / ask-batch / compare / merge / diff / serve / skill commands
+│   ├── cli.py          # index / ask / refresh / stats / lint / check / search / ask-batch / compare / merge / diff / serve / skill commands
+│   ├── lint.py         # lint knowledge-base files before indexing (5 retrievability checks, duplicates fail, --min/--json, exit 1)
 │   ├── skill_gate.py   # skill --gate — prints the CI workflow + pre-commit hook, --check runs it locally, --fix refreshes stale copies, --restore undoes from .bak
 │   ├── skills.py       # agent skill export — renders the RAG workflow as SKILL.md from the real pipeline (worked example is a real ask + a real serve round-trip; version-stamped, diff_skill reports drift)
 │   ├── chunker.py      # sliding-window chunking
