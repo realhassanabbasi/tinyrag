@@ -18,6 +18,7 @@ from .compare import (compare_markdown, compare_payload, format_compare)
 from .context import context_payload, fit_context, format_context
 from .diff import diff_indexes, format_diff
 from .evidence import evidence_payload, format_evidence
+from .lint import DEFAULT_MIN, format_lint, lint_paths, lint_payload
 from .merge import DEFAULT_OUT, format_merge, merge_indexes
 from .refresh import format_refresh, refresh_index, scan_folder
 from .retriever import retrieve
@@ -178,6 +179,24 @@ def cmd_stats(index_path: str = DEFAULT_INDEX, as_json: bool = False) -> None:
         print(json.dumps(payload, indent=2))
         return
     print(format_stats(payload))
+
+
+def cmd_lint(paths: list, minimum: int = DEFAULT_MIN,
+             as_json: bool = False) -> None:
+    try:
+        summary = lint_paths(paths, minimum)
+    except FileNotFoundError as exc:
+        print(f"no such file or folder: {exc.args[0]}")
+        sys.exit(1)
+    except ValueError as exc:
+        print(str(exc))
+        sys.exit(1)
+    if as_json:
+        print(json.dumps(lint_payload(summary), indent=2))
+    else:
+        print(format_lint(summary))
+    if not summary["ok"]:
+        sys.exit(1)
 
 
 def cmd_check(questions_path: str, index_path: str = DEFAULT_INDEX,
@@ -580,6 +599,15 @@ def main(argv: list[str] | None = None) -> None:
                     "instead of printing it; exits 1 when a guarded "
                     "copy is stale or missing (--json for dashboards)")
 
+    pc = sub.add_parser("lint", help="score knowledge-base files "
+                        "before indexing, exit 1 below --min")
+    pc.add_argument("paths", nargs="+", metavar="PATH",
+                    help="document files or folders (.md/.txt)")
+    pc.add_argument("--min", type=int, default=DEFAULT_MIN, dest="minimum",
+                    help="minimum score to pass (default 70)")
+    pc.add_argument("--json", action="store_true",
+                    help="print the lint report as JSON")
+
     pc = sub.add_parser("check", help="re-answer a saved question set, "
                         "flag answers that moved")
     pc.add_argument("questions", help="JSON question-set file")
@@ -609,6 +637,8 @@ def main(argv: list[str] | None = None) -> None:
         cmd_refresh(args.folder, args.index, args.json)
     elif args.cmd == "stats":
         cmd_stats(args.index, args.json)
+    elif args.cmd == "lint":
+        cmd_lint(args.paths, args.minimum, args.json)
     elif args.cmd == "check":
         cmd_check(args.questions, args.index, args.json, args.record,
                   args.fail_on_change, args.max_context)
