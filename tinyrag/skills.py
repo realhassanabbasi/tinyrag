@@ -104,6 +104,7 @@ COMMANDS = [
     ("ask", "ask one question over the index"),
     ("ask-batch", "answer a whole question set in one run"),
     ("check", "re-answer a saved question set, flag answers that moved"),
+    ("lint", "score knowledge-base files before indexing, exit 1 below --min"),
     ("compare", "answer the same question set on two indexes"),
     ("search", "find the chunks that mention a word or phrase"),
     ("stats", "show what is in the index"),
@@ -284,6 +285,7 @@ def render_skill(name=SKILL_NAME):
         "tinyrag ask \"What is RAG?\" --max-context 200 --show-context\n"
         "tinyrag check questions.json --record   # record expectations\n"
         "tinyrag check questions.json            # re-check after edits\n"
+        "tinyrag lint docs/                      # score source files before indexing\n"
         "tinyrag serve --max-context 200         # ask in the browser, budgeted\n"
         "tinyrag serve --index-dir indexes/      # picker page over many indexes\n"
         "tinyrag skill --diff ~/.claude/skills/tinyrag/SKILL.md --fail\n"
