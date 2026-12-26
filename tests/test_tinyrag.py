@@ -17,7 +17,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from tinyrag import (__version__, answerer, ask_batch, check, chunker,
                      compare, context, diff, evidence, merge, retriever,
-                     search, serve, skill_gate, skills, stats, store, vectorizer)
+                     lint, search, serve, skill_gate, skills, stats, store,
+                     vectorizer)
 from tinyrag.cli import main
 
 
@@ -226,7 +227,7 @@ class TestAskSources(unittest.TestCase):
         self.assertIn("couldn't find anything", out)
 
     def test_version_is_1_20_0(self):
-        self.assertEqual(__version__, "1.25.0")
+        self.assertEqual(__version__, "1.26.0")
 
 
 class TestContext(unittest.TestCase):
@@ -2042,7 +2043,7 @@ class TestServe(unittest.TestCase):
             "ok": True,
             "indexes": [{"name": "index", "docs": 3, "chunks": 3}],
             "max_context": None,
-            "version": "1.25.0"})
+            "version": "1.26.0"})
 
     def test_post_ask_round_trip(self):
         status, payload = self._post(
@@ -2178,7 +2179,7 @@ class TestServeMulti(unittest.TestCase):
             "indexes": [{"name": "course", "docs": 3, "chunks": 3},
                         {"name": "plants", "docs": 1, "chunks": 1}],
             "max_context": None,
-            "version": "1.25.0"})
+            "version": "1.26.0"})
 
     def test_ask_routes_to_named_index(self):
         status, payload = self._post(
@@ -2352,7 +2353,7 @@ class TestServeBudget(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(body)
         self.assertEqual(payload["max_context"], 200)
-        self.assertEqual(payload["version"], "1.25.0")
+        self.assertEqual(payload["version"], "1.26.0")
 
     def test_post_ask_carries_context(self):
         status, payload = self._post(
@@ -3501,6 +3502,133 @@ class TestSkillGateRestore(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx:
                     main(argv)
             self.assertEqual(ctx.exception.code, 1, argv)
+
+
+class TestLint(unittest.TestCase):
+    GOOD = ("# Refunds\n\n"
+            "Refunds are issued within thirty days of purchase when the "
+            "customer provides a valid receipt and the item is unused. "
+            "The support team reviews every refund request and replies "
+            "by email within two working days.\n\n"
+            "## Exceptions\n\n"
+            "Gift cards and downloaded software cannot be refunded "
+            "after activation. Damaged items are replaced free of "
+            "charge when reported within fourteen days of delivery, "
+            "and return shipping is covered by the store for faulty "
+            "products.\n\n"
+            "## How to request\n\n"
+            "Customers open the orders page, choose the item, and "
+            "select request refund. The payment returns to the "
+            "original card within five to ten working days after "
+            "approval, and a confirmation email is sent with the "
+            "reference number for tracking.\n")
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def write(self, name, text):
+        path = os.path.join(self.dir, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def test_good_doc_passes(self):
+        path = self.write("refunds.md", self.GOOD)
+        summary = lint.lint_paths([path])
+        self.assertTrue(summary["ok"])
+        self.assertGreaterEqual(summary["files"][0]["score"], 70)
+        self.assertEqual(summary["files"][0]["stats"]["headings"], 3)
+
+    def test_stub_fails_with_weakest(self):
+        path = self.write("stub.md", "todo write stuff here\n")
+        summary = lint.lint_paths([path])
+        self.assertFalse(summary["ok"])
+        self.assertEqual(summary["files"][0]["weakest"], "substance")
+        self.assertTrue(summary["files"][0]["feedback"])
+
+    def test_min_moves_the_bar(self):
+        path = self.write("refunds.md", self.GOOD)
+        self.assertTrue(lint.lint_paths([path], minimum=50)["ok"])
+        self.assertFalse(lint.lint_paths([path], minimum=100)["ok"])
+
+    def test_recursive_hidden_and_suffix_rules(self):
+        self.write("a.md", self.GOOD)
+        self.write(os.path.join("sub", "b.txt"), self.GOOD + " Extra.")
+        self.write(os.path.join(".hidden", "c.md"), self.GOOD)
+        self.write("d.json", self.GOOD)
+        found = lint.find_doc_files([self.dir])
+        self.assertEqual([os.path.basename(f) for f in found],
+                         ["a.md", "b.txt"])
+
+    def test_explicit_file_and_dedupe(self):
+        path = self.write("notes.rst", self.GOOD)
+        self.assertEqual(lint.find_doc_files([path, path]), [path])
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(FileNotFoundError):
+            lint.lint_paths([os.path.join(self.dir, "nope")])
+
+    def test_empty_and_non_utf8_fail_plainly(self):
+        empty = self.write("empty.md", "  \n")
+        bad = os.path.join(self.dir, "bad.md")
+        with open(bad, "wb") as fh:
+            fh.write(b"\xff\xfe not utf-8")
+        summary = lint.lint_paths([empty, bad])
+        self.assertFalse(summary["ok"])
+        self.assertEqual([f["error"] for f in summary["files"]],
+                         ["empty", "unreadable: UnicodeDecodeError"])
+
+    def test_no_files_is_not_ok(self):
+        summary = lint.lint_paths([self.dir])
+        self.assertEqual(summary["total"], 0)
+        self.assertFalse(summary["ok"])
+        self.assertIn("No document files found",
+                      lint.format_lint(summary))
+
+    def test_bad_minimum_raises(self):
+        with self.assertRaises(ValueError):
+            lint.lint_paths([self.dir], minimum=101)
+
+    def test_exact_duplicate_fails_second_copy(self):
+        first = self.write("a.md", self.GOOD)
+        second = self.write("b.md", self.GOOD.upper())
+        summary = lint.lint_paths([first, second])
+        self.assertTrue(summary["files"][0]["passed"])
+        self.assertFalse(summary["files"][1]["passed"])
+        self.assertEqual(summary["files"][1]["duplicate_of"], first)
+        self.assertNotIn("_digest", summary["files"][1])
+
+    def test_repeated_lines_hurt_uniqueness(self):
+        path = self.write("loop.md", "same line here.\n" * 30)
+        result = lint.lint_file(path)
+        self.assertLess(result["breakdown"]["uniqueness"], 20)
+
+    def test_cli_exit_codes_and_json(self):
+        good = self.write("refunds.md", self.GOOD)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            main(["lint", good])
+        self.assertIn("PASS", buf.getvalue())
+        stub = self.write("stub.md", "todo\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["lint", stub, "--json"])
+        self.assertEqual(ctx.exception.code, 1)
+        payload = json.loads(buf.getvalue())
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["failed"], 1)
+
+    def test_cli_missing_path_exits_1_and_skill_teaches_lint(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                main(["lint", os.path.join(self.dir, "nope")])
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertIn("no such file or folder", buf.getvalue())
+        self.assertIn("tinyrag lint", skills.render_skill())
 
 
 if __name__ == "__main__":
